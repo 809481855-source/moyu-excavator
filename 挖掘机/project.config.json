@@ -1,0 +1,34 @@
+{
+  "setting": {
+    "urlCheck": false,
+    "es6": true,
+    "postcss": false,
+    "minified": false,
+    "newFeature": true
+  },
+  "compileType": "game",
+  "libVersion": "2.0.0",
+  "appid": "tt123456789012345678",
+  "projectname": "挖掘机末日探索",
+  "condition": {},
+  "editorSetting": {
+    "tabIndent": "insertSpaces",
+    "tabSize": 2
+  },
+  "packOptions": {
+    "ignore": [
+      { "type": "folder", "value": "art" },
+      { "type": "folder", "value": "tools" },
+      { "type": "suffix", "value": ".blend" },
+      { "type": "suffix", "value": ".glb" },
+      { "type": "suffix", "value": ".py" },
+      { "type": "suffix", "value": ".log" },
+      { "type": "suffix", "value": ".ps1" },
+      { "type": "file", "value": "末日挖掘机.html" },
+      { "type": "file", "value": "blender_test.png" },
+      { "type": "file", "value": "run_blender.js" },
+      { "type": "file", "value": "run_build.js" },
+      { "type": "file", "value": "build_world.py" }
+    ]
+  }
+}
