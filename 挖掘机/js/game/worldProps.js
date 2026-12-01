@@ -138,11 +138,10 @@ class WorldProps {
     const place = (x, y, kind, opts) => {
       const o = opts || {};
       if (Math.abs(x) > this.width / 2 - 3 || Math.abs(y) > this.height / 2 - 3) return false;
-      if (x + y < -3.6) return false;
       if (this.inCamp(x, y, -2.2)) return false;
       const tl = this.getTileAt(x, y);
       if (!tl) return false;
-      const wet = tl.type === 'water' || tl.type === 'mud';
+      const wet = tl.type === 'water' || tl.type === 'mud' || tl.type === 'sea';
       if (o.water ? !wet : wet) return false;
       if (o.water === 'mud' && tl.type !== 'mud') return false;
       for (const b of this.buildings) {
@@ -348,7 +347,8 @@ class WorldProps {
       const y = (Math.random() - 0.5) * half * 2;
       if (regionAt(x, y)) continue;           // 分区内已有专属布置
       if (this.inCamp(x, y, -2.5)) continue;
-      if (x + y < -4.2) continue;
+      const dtl = this.getTileAt(x, y);
+      if (!dtl || dtl.type === 'sea' || dtl.type === 'water') continue;   // 海面不放杂物
       this.props.push({
         x, y,
         kind: desertKinds[Math.floor(Math.random() * desertKinds.length)],
@@ -366,9 +366,9 @@ class WorldProps {
     const poolDesert = NODE_SPAWN && NODE_SPAWN.length ? NODE_SPAWN : NODE_KINDS;
 
     const addNode = (x, y, kind) => {
-      if (x + y < -4.2 || this.inCamp(x, y, -3)) return false;
+      if (this.inCamp(x, y, -3)) return false;
       const tl = this.getTileAt(x, y);
-      if (!tl || tl.type === 'water' || tl.type === 'mud') return false;
+      if (!tl || tl.type === 'water' || tl.type === 'mud' || tl.type === 'sea') return false;
       for (const b of this.buildings) {
         if (Math.abs(b.x - x) < b.size * 0.9 && Math.abs(b.y - y) < b.size * 0.9) return false;
       }
@@ -1004,8 +1004,9 @@ class WorldProps {
       ctx.quadraticCurveTo(b.x + 2 * z + sway * 0.5, b.y - h * 0.6, b.x + 2 * z + sway, b.y - h);
       ctx.stroke();
       ctx.lineWidth = 1.8 * s * z;
-      for (let i = 0; i < 4; i++) {
-        const t = 0.45 + i * 0.14;
+      const dn = 3 + (Math.abs(Math.round(x * 41 + y * 23)) % 3);
+      for (let i = 0; i < dn; i++) {
+        const t = 0.4 + i * (0.5 / dn);
         const sx = b.x + 2 * z * t;
         const sy = b.y - h * t;
         const dir = i % 2 === 0 ? 1 : -1;
@@ -1033,23 +1034,29 @@ class WorldProps {
 
     if (p.kind === 'planks') {
       r.shadow(x, y, 0.5, 0.35, 0.3);
-      for (let i = 0; i < 3; i++) {
-        r.obox(x + (i - 1) * 0.18, y + (i - 1) * 0.12, 0.02 + i * 0.06, 0.9 * s, 0.16, 0.06,
-          p.rot + i * 0.3, '#9A7448', { outline: '#6A4C2A', outlineWidth: 0.8, rim: false });
+      // 每处木板堆的层数与歪斜角度不同
+      const pv = Math.abs(Math.round(x * 31 + y * 17)) % 3;
+      const pn = 2 + pv;
+      for (let i = 0; i < pn; i++) {
+        r.obox(x + (i - (pn - 1) / 2) * (0.22 - pv * 0.03), y + (i - (pn - 1) / 2) * 0.14, 0.02 + i * 0.06,
+          0.9 * s, 0.16, 0.06, p.rot + i * (0.22 + pv * 0.08),
+          pv === 2 ? '#8A6A46' : '#9A7448', { outline: '#6A4C2A', outlineWidth: 0.8, rim: false });
       }
       return;
     }
 
-    // 干枯灌木
+    // 干枯灌木（枝条数与形态按位置不同）
     if (p.kind === 'shrub') {
       r.shadow(x, y, 0.34 * s, 0.24 * s, 0.34);
       const b = r.worldToScreen(x, y, 0);
+      const sv = Math.abs(Math.round(x * 53 + y * 29)) % 3;
+      const branches = 5 + sv * 2;
       ctx.save();
       ctx.lineCap = 'round';
       ctx.strokeStyle = '#8E7B4C';
-      for (let i = 0; i < 7; i++) {
-        const a = p.rot + i * 0.92;
-        const len = (11 + (i % 3) * 5) * s * z;
+      for (let i = 0; i < branches; i++) {
+        const a = p.rot + i * (6.283 / branches);
+        const len = (10 + (i % 3) * 5 + sv * 2) * s * z;
         ctx.lineWidth = (1.7 - (i % 2) * 0.5) * z;
         ctx.beginPath();
         ctx.moveTo(b.x, b.y);
@@ -1057,8 +1064,8 @@ class WorldProps {
           b.x + Math.cos(a) * len + sway, b.y - len);
         ctx.stroke();
       }
-      ctx.fillStyle = 'rgba(168,146,88,0.65)';
-      for (let i = 0; i < 4; i++) {
+      ctx.fillStyle = sv === 1 ? 'rgba(150,138,96,0.6)' : 'rgba(168,146,88,0.65)';
+      for (let i = 0; i < 3 + sv; i++) {
         const a = p.rot + i * 1.5;
         const len = (9 + (i % 3) * 4) * s * z;
         ctx.beginPath();

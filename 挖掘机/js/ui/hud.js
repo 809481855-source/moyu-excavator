@@ -180,6 +180,7 @@ class GameHUD {
     const soundOn = !this.audio.muted;
     this.drawHudChip(L.settingsChip, soundOn ? '⚙ 设置' : '🔇 设置', { dim: !soundOn });
     this.drawHudChip(L.garageChip, '🔧 改装');
+    this.drawHudChip(L.modelChip, '🚜 换车');
 
     // ---------- 夜袭横幅 ----------
     this.drawWaveBanner();

@@ -93,6 +93,7 @@ class GameManager {
     this.ui = {
       showShelterPanel: false,
       showGarage: false,
+      showModelPanel: false,
       confirmRestart: false,
       showSettings: false
     };
@@ -110,7 +111,7 @@ class GameManager {
     this.scene = null;
 
     // ---- 昼夜 / 夜袭 ----
-    this.dayLength = 180;          // 现实秒 = 1 个游戏日
+    this.dayLength = CONFIG.DAY_LENGTH || 360;   // 现实秒 = 1 个游戏日（昼夜流速比原先慢一倍）
     this.clock = 0.24;             // 0 = 06:00
     this.nightStarted = false;
     this.wave = { active: false, left: 0, total: 0, killed: 0, timer: 0 };
@@ -144,6 +145,11 @@ class GameManager {
     this._zombieSfx = 0;         // 丧尸攻击音效节流
     this._lastShelterHp = null;
     this._setDrag = null;        // 正在拖动的设置滑块（'music' | 'sfx'）
+    // 换车面板预览：拖动旋转视角（角度 / 惯性 / 拖动状态）
+    this.modelPreviewAngle = -Math.PI / 9;
+    this.modelPreviewRect = null;
+    this._modelDrag = null;
+    this._modelSpin = 0;
 
     this.layout = this.computeLayout();
     this.setupActionButtons();
@@ -192,7 +198,7 @@ class GameManager {
     // 登录页软键盘、各类弹窗盖在上面时，点击必须落到 UI 上
     if (this.input) {
       const uiBlocking = () => this.screen !== 'game' || this.editMode || this.devMode ||
-        this.ui.showShelterPanel || this.ui.showGarage ||
+        this.ui.showShelterPanel || this.ui.showGarage || this.ui.showModelPanel ||
         this.ui.confirmRestart || this.ui.showSettings;
       this.input.actionGuard = () => !uiBlocking();
       // UI 为主时放宽点击容差，避免手指微抖导致按钮点击丢失
@@ -239,7 +245,8 @@ class GameManager {
       restartChip: { x: rightX, y: phone ? 290 : 242, w: chipW, h: chipH },
       devChip: { x: rightX, y: phone ? 344 : 284, w: chipW, h: chipH },
       settingsChip: { x: 16, y: phone ? 326 : 224, w: chipW, h: chipH },
-      garageChip: { x: 16, y: phone ? 380 : 266, w: chipW, h: chipH }
+      garageChip: { x: 16, y: phone ? 380 : 266, w: chipW, h: chipH },
+      modelChip: { x: 16, y: phone ? 434 : 308, w: chipW, h: chipH }
     };
     return {
       W, H, bs, gap, margin, phone,
@@ -247,7 +254,8 @@ class GameManager {
         { id: 'interact', x: bx, y: by, icon: '🤝', label: '交互' },
         { id: 'attack', x: bx - bs - gap, y: by, icon: '⚔️', label: '攻击' },
         { id: 'dig', x: bx, y: by - bs - gap, icon: '⛏️', label: '挖掘' },
-        { id: 'shelter', x: bx - bs - gap, y: by - bs - gap, icon: '🏠', label: '基地' }
+        { id: 'shelter', x: bx - bs - gap, y: by - bs - gap, icon: '🏠', label: '基地' },
+        { id: 'missile', x: bx - bs * 2 - gap * 2, y: by, icon: '🚀', label: '导弹' }
       ],
       // 顶部信息条 / 左侧任务与车况 / 小地图 / 中轴通知区 / 载重条（HUD 与点击排除区共用）
       dateChip,
@@ -266,14 +274,14 @@ class GameManager {
   }
 
   setupActionButtons() {
-    this.actions = { dig: false, attack: false, interact: false, shelter: false };
-    this.actionCooldowns = { dig: 0.25, attack: 0.3, interact: 0.35, shelter: 0.5 };
-    this.actionTimers = { dig: 0, attack: 0, interact: 0, shelter: 0 };
+    this.actions = { dig: false, attack: false, interact: false, shelter: false, missile: false };
+    this.actionCooldowns = { dig: 0.25, attack: 0.3, interact: 0.35, shelter: 0.5, missile: 2.5 };
+    this.actionTimers = { dig: 0, attack: 0, interact: 0, shelter: 0, missile: 0 };
 
     for (const b of this.layout.buttons) {
       this.input.registerActionButton(b.id, b.x, b.y, this.layout.bs, this.layout.bs,
         () => { this.audio.unlock(); this.audio.play('tap'); this.actions[b.id] = true; },
-        () => { this.actions[b.id] = false; });
+        () => { if (b.id !== 'missile') this.actions[b.id] = false; });
     }
   }
 
@@ -325,8 +333,15 @@ class GameManager {
     this.panelButtons = null;
     this.markers = [];
     this.ui.showGarage = false;
+    this.ui.showModelPanel = false;
     this.garageButtons = null;
     this.garageCloseRect = null;
+    this.modelPanelButtons = null;
+    this.modelPanelRect = null;
+    this.modelPanelCloseRect = null;
+    this.modelPreviewRect = null;
+    this._modelDrag = null;
+    this._modelSpin = 0;
     this.bossRef = null;
     this.guideStage = 0;
     this.guideReplay = null;
@@ -392,7 +407,8 @@ class GameManager {
         hp: ex.hp, fuel: ex.fuel,
         carried: Object.assign({}, ex.carriedResources),
         total: ex.totalCarried,
-        upgrades: Object.assign({}, ex.upgrades)
+        upgrades: Object.assign({}, ex.upgrades),
+        model: ex.modelId || 'classic'
       },
       // 地图种子 + 已摧毁物件：读档后按同一张地图精确移除，破坏不可逆
       worldSeed: this.worldSeed || 0,
@@ -501,6 +517,8 @@ class GameManager {
         ex.x = data.ex.x; ex.y = data.ex.y;
         ex.rotation = data.ex.rotation || 0;
         ex.hp = data.ex.hp; ex.fuel = data.ex.fuel;
+        // 车型（旧存档没有该字段时保持默认车型）
+        if (data.ex.model && typeof ex.setModel === 'function') ex.setModel(data.ex.model);
         if (data.ex.upgrades && typeof data.ex.upgrades === 'object') {
           for (const key in ex.upgrades) {
             const lv = data.ex.upgrades[key];
@@ -637,7 +655,7 @@ class GameManager {
     const L = this.layout;
     if (!L) return [];
     return [L.dateChip, L.quest, L.vehicle, L.miniRect, L.baseChip,
-      L.editChip, L.restartChip, L.devChip, L.settingsChip, L.garageChip, L.loadBar];
+      L.editChip, L.restartChip, L.devChip, L.settingsChip, L.garageChip, L.modelChip, L.loadBar];
   }
 
   isHudUiPoint(x, y) {
@@ -707,6 +725,37 @@ class GameManager {
         this.audio.play('ui_close');
         this.ui.showSettings = false;
         this._setDrag = null;
+      }
+      return;
+    }
+
+    // 换车面板：选车 / 关闭 / 点面板外关闭
+    if (this.ui.showModelPanel) {
+      if (this.inRect(pos, this.modelPanelCloseRect)) {
+        this.audio.play('ui_close');
+        this.ui.showModelPanel = false;
+        return;
+      }
+      for (const b of this.modelPanelButtons || []) {
+        if (!this.inRect(pos, b)) continue;
+        if (b.id === '__close') {
+          this.audio.play('ui_close');
+          this.ui.showModelPanel = false;
+        } else if (b.id === '__rotL' || b.id === '__rotR') {
+          const step = Math.PI / 12 * (b.id === '__rotL' ? -1 : 1);
+          this.modelPreviewAngle = (this.modelPreviewAngle || 0) + step;
+          this._modelDrag = null;
+          this._modelSpin = 0;
+          this.audio.play('tap');
+        } else {
+          this.selectExcavatorModel(b.id.slice(6));   // 'model_' 前缀
+        }
+        return;
+      }
+      const mp = this.modelPanelRect;
+      if (mp && (pos.x < mp.x || pos.x > mp.x + mp.w || pos.y < mp.y || pos.y > mp.y + mp.h)) {
+        this.audio.play('ui_close');
+        this.ui.showModelPanel = false;
       }
       return;
     }
@@ -791,6 +840,14 @@ class GameManager {
       this.ui.showGarage = true;
       return;
     }
+    // 「换车」入口：10 款挖掘机任选
+    if (this.inRect(pos, this.layout.modelChip)) {
+      this.audio.play('ui_open');
+      this.ui.showModelPanel = true;
+      this._modelDrag = null;
+      this._modelSpin = 0;
+      return;
+    }
 
     // 点车况面板 = 打开车库改装（喇叭按钮在面板内）
     const vp = this.layout.vehicle;
@@ -848,14 +905,15 @@ class GameManager {
     if (pos.y > H - 34) return;
 
     const w = this.renderer.screenToWorld(pos.x, pos.y);
-    // 目标点收进地图内（山脚不可通行）
+    // 目标点收进地图内
     const half = CONFIG.WORLD_WIDTH / 2 - 2;
     w.x = Math.max(-half, Math.min(half, w.x));
     w.y = Math.max(-half, Math.min(half, w.y));
-    if (w.x + w.y < -8.6) {
-      const d = (-8.6 - w.x - w.y) / 2;
-      w.x += d;
-      w.y += d;
+    // 海岛：点海面也只会走到岸边，不会开进海里
+    if (this.world.seaClamp) {
+      const land = this.world.seaClamp(w.x, w.y);
+      w.x = land.x;
+      w.y = land.y;
     }
     ex.moveTarget = { x: w.x, y: w.y };
     ex.moveTimer = 10;
@@ -914,6 +972,7 @@ class GameManager {
     this.ui.confirmRestart = false;
     this.ui.showShelterPanel = false;
     this.ui.showGarage = false;
+    this.ui.showModelPanel = false;
     this.ui.showSettings = false;
     this._setDrag = null;
     this.panelButtons = null;
@@ -921,6 +980,14 @@ class GameManager {
     this.confirmButtons = null;
     this.garageButtons = null;
     this.garageCloseRect = null;
+    this.modelPanelButtons = null;
+    this.modelPanelRect = null;
+    this.modelPanelCloseRect = null;
+    this.modelPreviewRect = null;
+    this._modelDrag = null;
+    this._modelSpin = 0;
+    // 车型是玩家的选择，重开保留
+    const keptModel = this.world && this.world.excavator ? this.world.excavator.modelId : null;
     // 先记下要保留的成果（重建世界、清存档之前）
     const keptModules = this.snapshotShelterModules();
     const keptDrops = (this.world && this.world.resourceDrops ? this.world.resourceDrops : []).map(d => ({
@@ -945,6 +1012,8 @@ class GameManager {
     this.world = new World();
     this._lastWxTarget = null;
     this.init();
+    // 重开后沿用玩家选好的车型
+    if (keptModel && this.world.excavator) this.world.excavator.setModel(keptModel);
     // 兜底：把 Storage 里的荒野摆放与营地布局再套用一次
     const keptDev = this.world.applyDevLayout();
     const keptCamp = this.world.applySavedCampLayout();
@@ -1069,66 +1138,44 @@ class GameManager {
   }
 
   // ========================================================
+  // 更换挖掘机车型（纯外观，不改任何战斗数值）
+  // ========================================================
+  selectExcavatorModel(id) {
+    const ex = this.world.excavator;
+    if (!ex) return;
+    if (ex.modelId === id) {
+      this.audio.play('tap');
+      this.toast('🚜 当前已经是这台车', 1.4);
+      return;
+    }
+    const model = ex.setModel(id);
+    this.audio.play('upgrade');
+    this.toast('🚜 已换上「' + model.name + '」', 1.9);
+    this.floatText(ex.x, ex.y, model.name, '#FFE27A');
+    this.saveGame();
+  }
+
+  // ========================================================
   handleActions() {
     const ex = this.world.excavator;
     if (!ex) return;
 
-    // 挖掘
-    if (this.actions.dig && this.actionTimers.dig <= 0) {
-      const res = ex.tryDig(this.world);
-      if (res && res.success) {
-        this.actionTimers.dig = this.actionCooldowns.dig;
-        this.audio.play('dig');
-        if (res.x != null) this.burst(res.x, res.y, '#C9A172', 10, 2.2);
-        switch (res.action) {
-          case 'demolish':
-            this.audio.play('metal_break');
-            this.toast('💥 建筑拆除，获得材料', 1.6);
-            this.shake = Math.max(this.shake, 8);
-            break;
-          case 'dig_up_resource':
-            this.audio.play('dig_found');
-            this.toast('✨ 挖到埋藏物资！', 1.6);
-            this.floatText(res.x, res.y, '发现物资', '#FFE27A');
-            this.addQuestProgress('dig', 1);
-            break;
-          case 'lucky_dig':
-            this.audio.play('dig_found');
-            this.toast('🎁 运气不错，挖到 ' + res.resourceType, 1.6);
-            this.addQuestProgress('dig', 1);
-            break;
-          case 'hitting_building':
-          case 'hitting_prop':
-            this.audio.play('metal');
-            break;
-          case 'prop_destroyed':
-            // 破坏反馈统一走 world.destroyEvents，这里只做即时震屏
-            this.shake = Math.max(this.shake, 4);
-            break;
-        }
-        if (ex.fuel < 2) this.toast('⛽ 燃料不足，回基地补给', 2);
+    if (this.actions.missile) {
+      this.actions.missile = false;
+      if (this.actionTimers.missile <= 0) {
+        if (ex.launchMissile(this.world)) {
+          this.actionTimers.missile = this.actionCooldowns.missile;
+          this.toast('🚀 导弹发射', 1.2);
+        } else if (ex.missileCooldown <= 0) this.toast('没有可锁定的目标', 1.2);
       }
     }
 
-    // 攻击
-    if (this.actions.attack && this.actionTimers.attack <= 0) {
-      const res = ex.tryAttack(this.world);
-      if (res && res.success) {
-        this.actionTimers.attack = this.actionCooldowns.attack;
-        this.audio.play('swing');
-        if (res.hitCount > 0) {
-          this.audio.play('hit');
-          this.shake = Math.max(this.shake, 6);
-          this.burst(res.x, res.y, '#E15241', 10, 2.4, 0.5);
-          if (res.killed.length > 0) {
-            this.audio.play('kill');
-            this.kills += res.killed.length;
-            this.toast('🗡️ 击杀 ' + res.killed.length + ' 只丧尸', 1.5);
-            this.floatText(res.x, res.y, '+' + res.killed.length + ' 击杀', '#FF9B7A');
-            this.addQuestProgress('kill', res.killed.length);
-          }
-        }
-      }
+    if (this.actions.dig && this.actionTimers.dig <= 0 && ex.tryDig()) {
+      this.actionTimers.dig = this.actionCooldowns.dig;
+    }
+    if (this.actions.attack && this.actionTimers.attack <= 0 && ex.tryAttack()) {
+      this.actionTimers.attack = this.actionCooldowns.attack;
+      this.audio.play('swing');
     }
 
     // 交互
@@ -1150,6 +1197,52 @@ class GameManager {
       this.audio.play('pickup');
       const total = picked.reduce((s, p) => s + p.amount, 0);
       if (total > 0) this.floatText(ex.x, ex.y, '+' + total + ' 物资');
+    }
+  }
+
+  handleToolImpact(res) {
+    if (res.kind === 'dig') {
+      this.audio.play('dig');
+      this.burst(res.x, res.y, '#C9A172', 10, 2.2);
+      switch (res.action) {
+        case 'demolish':
+          this.audio.play('metal_break');
+          this.toast('💥 建筑拆除，获得材料', 1.6);
+          this.shake = Math.max(this.shake, 8);
+          break;
+        case 'dig_up_resource':
+          this.audio.play('dig_found');
+          this.toast('✨ 挖到埋藏物资！', 1.6);
+          this.floatText(res.x, res.y, '发现物资', '#FFE27A');
+          this.addQuestProgress('dig', 1);
+          break;
+        case 'lucky_dig':
+          this.audio.play('dig_found');
+          this.toast('🎁 运气不错，挖到 ' + res.resourceType, 1.6);
+          this.addQuestProgress('dig', 1);
+          break;
+        case 'hitting_building':
+        case 'hitting_prop':
+          this.audio.play('metal');
+          break;
+        case 'prop_destroyed':
+          this.shake = Math.max(this.shake, 4);
+          break;
+      }
+      if (this.world.excavator.fuel < 2) this.toast('⛽ 燃料不足，回基地补给', 2);
+      return;
+    }
+    if (res.hitCount || res.propHits) {
+      this.audio.play('hit');
+      this.shake = Math.max(this.shake, 6);
+      this.burst(res.x, res.y, res.hitCount ? '#E15241' : '#C9A172', 10, 2.4, 0.5);
+    }
+    if (res.killed.length) {
+      this.audio.play('kill');
+      this.kills += res.killed.length;
+      this.toast('🗡️ 击杀 ' + res.killed.length + ' 只丧尸', 1.5);
+      this.floatText(res.x, res.y, '+' + res.killed.length + ' 击杀', '#FF9B7A');
+      this.addQuestProgress('kill', res.killed.length);
     }
   }
 
@@ -1659,6 +1752,8 @@ class GameManager {
   }
 
   eventSandstorm() {
+    // 恶劣天气已关闭：沙暴事件改投补给空投，避免把天又变回沙尘
+    if (CONFIG.HARSH_WEATHER_OFF) { this.eventAirdrop(); return; }
     this.world.weather = CONFIG.WEATHER.SANDSTORM;
     this.world.weatherTimer = 26;
     if (this.world.wx) {
@@ -1759,6 +1854,38 @@ class GameManager {
     this.applyVolumeTrack(tr.id, v);
   }
 
+  // 换车面板：预览区左右拖动 = 旋转整车视角（带惯性），不影响车辆行驶
+  updateModelPreviewDrag(dt) {
+    if (!this.ui.showModelPanel) {
+      this._modelDrag = null;
+      this._modelSpin = 0;
+      return;
+    }
+    const pt = this.input.pointer;
+    const rect = this.modelPreviewRect;
+    if (!pt || !rect) { this._modelDrag = null; return; }
+    if (this.modelPreviewAngle == null) this.modelPreviewAngle = -Math.PI / 9;
+    if (pt.down && this.inRect(pt, rect)) {
+      if (!this._modelDrag) this._modelDrag = { x: pt.x };
+      const dx = pt.x - this._modelDrag.x;
+      this._modelDrag.x = pt.x;
+      if (Math.abs(dx) > 0.01) {
+        const d = dx * 0.013;
+        this.modelPreviewAngle += d;
+        this._modelSpin = d / Math.max(dt, 0.008) * 0.5;
+      }
+    } else {
+      if (this._modelDrag) this._modelDrag = null;
+      if (Math.abs(this._modelSpin) > 0.0005) {
+        this.modelPreviewAngle += this._modelSpin * dt;
+        this._modelSpin *= Math.pow(0.015, dt);
+        if (Math.abs(this._modelSpin) < 0.0005) this._modelSpin = 0;
+      } else if (this._modelSpin) {
+        this._modelSpin = 0;
+      }
+    }
+  }
+
   // ========================================================
   // 音频状态汇总：引擎转速、音乐紧张度
   // ========================================================
@@ -1767,7 +1894,7 @@ class GameManager {
     const inGame = !this.screen || this.screen === 'game';
     this.audio.update(dt, {
       mode: !inGame ? 'menu' : (this.editMode ? 'edit' : (this.devMode ? 'dev' : this.state)),
-      panel: !inGame || this.ui.showShelterPanel || this.ui.showGarage || this.ui.confirmRestart || this.ui.showSettings,
+      panel: !inGame || this.ui.showShelterPanel || this.ui.showGarage || this.ui.showModelPanel || this.ui.confirmRestart || this.ui.showSettings,
       moving: !!(inGame && ex && ex.moving && !this.editMode && !this.devMode),
       digging: !!(inGame && ex && ex.isDigging),
       attacking: !!(inGame && ex && ex.isAttacking),
@@ -1790,6 +1917,8 @@ class GameManager {
     this.pollPointer();
     // 设置面板音量滑块
     this.updateSettingsDrag();
+    // 换车面板预览：拖动旋转整车
+    this.updateModelPreviewDrag(dt);
 
     // 桌面端 L 键开关营地布局编辑器，R 键旋转选中建筑
     const lDown = !!this.input.keys['KeyL'];
@@ -1876,7 +2005,7 @@ class GameManager {
     if (this.hpFlash > 0) this.hpFlash = Math.max(0, this.hpFlash - dt * 1.8);
 
     if (this.state !== GameState.PLAYING) return;
-    if (this.ui.showShelterPanel || this.ui.showGarage) return;
+    if (this.ui.showShelterPanel || this.ui.showGarage || this.ui.showModelPanel) return;
 
     // 燃油耗尽时周期性提示，避免玩家以为操作失灵
     this._fuelWarnT = (this._fuelWarnT || 0) - dt;
@@ -1888,7 +2017,12 @@ class GameManager {
 
     const ex = this.world.excavator;
     if (ex) {
-      ex.update(dt, this.input, this.world);
+      const impact = ex.update(dt, this.input, this.world);
+      if (impact) this.handleToolImpact(impact);
+      if (ex.weaponKills.length) {
+        this.kills += ex.weaponKills.length;
+        this.addQuestProgress('kill', ex.weaponKills.length);
+      }
       // 车体被击中：震屏 + 红屏反馈
       if (this._lastHp != null && ex.hp < this._lastHp - 0.01) {
         this.hpFlash = Math.min(1, this.hpFlash + (this._lastHp - ex.hp) / 40 + 0.25);

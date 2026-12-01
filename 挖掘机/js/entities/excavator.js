@@ -1,7 +1,8 @@
 // 挖掘机实体 v4 — 分层高清建模（履带/底盘/车身/驾驶室/吊臂/挖斗）
-const { UI } = require('../ui/uiTheme.js');
 const { CONFIG } = require('../engine/config.js');
-const { Sprites } = require('../engine/sprites.js');
+const { drawExcavator, projectedWinding } = require('./excavatorArt.js');
+const { MODELS, getModel, DEFAULT_MODEL_ID } = require('./excavatorModels.js');
+const { ACTIONS, vehicleScale, toWorld, launcherPoint, gunPoint } = require('./excavatorRig.js');
 
 class Excavator {
   constructor(x, y) {
@@ -22,10 +23,23 @@ class Excavator {
     this.attackTimer = 0;
     this.digCooldown = 0;
     this.attackCooldown = 0;
+    this.toolAction = null;
+    this.trackEffort = 0;
 
     this.trackAnimation = 0;
+    this.trackAnimL = 0;      // 左履带转动量
+    this.trackAnimR = 0;      // 右履带转动量
+    this.trackMarks = [];     // 地面履带痕迹
+    this.markX = x;
+    this.markY = y;
+    this.markA = 0;
     this.bucketRotation = 0;
     this.bodyBob = 0;
+    this.shakePhase = 0;      // 发动机抖动相位
+    this.boomExtra = 0;       // 挖土动作：动臂附加角（度）
+    this.stickExtra = 0;      // 挖土动作：斗杆附加角（度）
+    this.smoke = [];          // 排气管烟雾粒子
+    this.smokeTimer = 0;
     this.dirt = 0;            // 积泥量（0~1，挖土增加）
 
     this.speed = CONFIG.EXCAVATOR.SPEED;
@@ -33,6 +47,8 @@ class Excavator {
     this.attackDamage = CONFIG.EXCAVATOR.ATTACK_DAMAGE;
     this.upgrades = { bucket: 0, driveshaft: 0, armor: 0, tank: 0 };
     this.player = null;
+    // 车型（纯外观）：见 js/entities/excavatorModels.js
+    this.modelId = DEFAULT_MODEL_ID;
 
     this.crushKills = [];     // 本帧被履带碾死的丧尸
     this.crushHits = 0;       // 本帧压在履带下的丧尸数量
@@ -41,9 +57,25 @@ class Excavator {
     this.moveTarget = null;
     this.moveTimer = 0;
     this.moveSlow = 1;
+    this.gunClock = 0;
+    this.gunSide = 0;
+    this.weaponKills = [];
+    this.weaponEffects = [];
+    this.missiles = [];
+    this.missileCooldown = 0;
+    this.missileTube = 0;
   }
 
   setPlayer(player) { this.player = player; }
+
+  // 更换车型：只改外观，不改任何战斗数值
+  setModel(id) {
+    const found = MODELS.find(m => m.id === id);
+    this.modelId = found ? found.id : DEFAULT_MODEL_ID;
+    return getModel(this.modelId);
+  }
+
+  getModel() { return getModel(this.modelId); }
 
   syncResidentBonuses(shelter) {
     const bonus = key => shelter && typeof shelter.getResidentBonus === 'function' ? shelter.getResidentBonus(key) : 0;
@@ -97,17 +129,7 @@ class Excavator {
     if (this.digCooldown > 0) this.digCooldown -= dt;
     if (this.attackCooldown > 0) this.attackCooldown -= dt;
 
-    if (this.isDigging) {
-      this.digTimer -= dt;
-      this.bucketRotation = Math.sin((1 - this.digTimer / 0.6) * Math.PI) * 1.25;
-      if (this.digTimer <= 0) { this.isDigging = false; this.bucketRotation = 0; }
-    }
-    if (this.isAttacking) {
-      this.attackTimer -= dt;
-      this.bucketRotation = Math.sin((1 - this.attackTimer / 0.4) * Math.PI) * 1.5;
-      if (this.attackTimer <= 0) { this.isAttacking = false; this.bucketRotation = 0; }
-    }
-
+    this.trackEffort = 0;
     const move = input.getMoveDirection();
     let dirX = move.dx, dirY = move.dy, moving = move.active;
     this.moveSlow = 1;
@@ -133,43 +155,318 @@ class Excavator {
       let diff = targetAngle - this.rotation;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
+      let rotStep = 0;
       if (Math.abs(diff) > 0.05) {
-        const rotStep = Math.sign(diff) * Math.min(Math.abs(diff), this.rotationSpeed * dt);
+        rotStep = Math.sign(diff) * Math.min(Math.abs(diff), this.rotationSpeed * dt);
         this.rotation += rotStep;
       }
       // 点击移动时先原地转向，避免背对目标横着滑过去
       const turnOnly = !move.active && Math.abs(diff) > 1.0;
+      // 沙暴中履带打滑，速度略降
+      const vis = world && world.visibilityFactor != null ? world.visibilityFactor : 1;
+      const spd = this.speed * Math.max(0.72, vis) * this.moveSlow;
+      const vFwd = turnOnly ? 0 : spd * dt * 2;
+      const prevX = this.x, prevY = this.y;
       if (!turnOnly) {
-        // 沙暴中履带打滑，速度略降
-        const vis = world && world.visibilityFactor != null ? world.visibilityFactor : 1;
-        const spd = this.speed * Math.max(0.72, vis) * this.moveSlow;
-        this.x += Math.cos(this.rotation) * spd * dt * 2;
-        this.y += Math.sin(this.rotation) * spd * dt * 2;
-        this.trackAnimation += dt * 16;
-        this.bodyBob = Math.sin(this.trackAnimation) * 1.4;
+        this.x += Math.cos(this.rotation) * vFwd;
+        this.y += Math.sin(this.rotation) * vFwd;
         this.moving = true;
         this.handleCollision(world);
         this.crushZombies(world, dt);
         // 履带碾过地表物件：持续造成破坏
         if (world.damageDestructiblesInTrack) world.damageDestructiblesInTrack(this, dt);
       }
+      const trackHalf = this.getModel().geom.trackV * vehicleScale(this.getModel());
+      const forward = Math.max(0, Math.min(vFwd, (this.x - prevX) * Math.cos(this.rotation) + (this.y - prevY) * Math.sin(this.rotation)));
+      const left = forward - rotStep * trackHalf;
+      const right = forward + rotStep * trackHalf;
+      this.trackAnimL += left * 3;
+      this.trackAnimR += right * 3;
+      this.trackAnimation += forward * 3;
+      this.trackEffort = dt > 0 ? Math.min(1, (Math.abs(left) + Math.abs(right)) / (dt * 12)) : 0;
+    }
+
+    // 履带痕迹：行驶与原地转向都会在地上压出印子，可反复叠加
+    const mkDist = Math.hypot(this.x - this.markX, this.y - this.markY);
+    let markDa = this.rotation - this.markA;
+    while (markDa > Math.PI) markDa -= Math.PI * 2;
+    while (markDa < -Math.PI) markDa += Math.PI * 2;
+    if (mkDist > 0.68 || Math.abs(markDa) > 0.35) {
+      const { geom } = this.getModel();
+      const scale = vehicleScale(this.getModel());
+      this.trackMarks.push({ x: this.x, y: this.y, a: this.rotation, t: 0, v: geom.trackV * scale, width: geom.trackW * scale });
+      if (this.trackMarks.length > 700) this.trackMarks.shift();
+      this.markX = this.x;
+      this.markY = this.y;
+      this.markA = this.rotation;
+    }
+    // 痕迹 60 秒内逐渐淡出
+    for (let i = this.trackMarks.length - 1; i >= 0; i--) {
+      const mk = this.trackMarks[i];
+      mk.t += dt;
+      if (mk.t >= 60) this.trackMarks.splice(i, 1);
     }
 
     // 行驶时引擎负载高：移动中额外耗油（行驶合计约 0.5/s）
     if (this.moving) this.fuel = Math.max(0, this.fuel - dt * 0.35);
+
+    // 发动机抖动：干活（行驶/挖土/攻击）抖得急，怠速时只是轻微颤动
+    const working = this.trackEffort > 0 || this.isDigging || this.isAttacking;
+    this.shakePhase += dt * (working ? 46 : 18);
+    const engShake = this.fuel > 0 ? Math.sin(this.shakePhase) * (working ? 0.85 : 0.3) : 0;
+    this.bodyBob = (this.moving ? Math.sin(this.trackAnimation) * 1.4 : 0) + engShake;
+
+    // 排气管冒烟：工作时吐得又急又黑，怠速时是稀疏的淡烟
+    if (this.fuel > 0) {
+      this.smokeTimer -= dt;
+      if (this.smokeTimer <= 0) {
+        this.smokeTimer = working ? 0.09 : 0.24;
+        const exhaust = toWorld(this, -0.53, -0.69, 1.79 + this.bodyBob * 0.004);
+        this.smoke.push({
+          ...exhaust, age: 0, life: working ? 1.4 : 2.0,
+          vz: 0.45 + Math.random() * 0.22,
+          dx: (Math.random() - 0.5) * 0.3,
+          dy: (Math.random() - 0.5) * 0.3,
+          r: 0.14 + Math.random() * 0.06,
+          dark: working ? 0.95 : 0.7
+        });
+        if (this.smoke.length > 48) this.smoke.shift();
+      }
+    }
+    for (let i = this.smoke.length - 1; i >= 0; i--) {
+      const sm = this.smoke[i];
+      sm.age += dt;
+      if (sm.age >= sm.life) { this.smoke.splice(i, 1); continue; }
+      sm.z += sm.vz * dt;
+      sm.x += sm.dx * dt;
+      sm.y += sm.dy * dt;
+      sm.r += dt * 0.22;
+    }
 
     const halfW = CONFIG.WORLD_WIDTH / 2;
     const halfH = CONFIG.WORLD_HEIGHT / 2;
     this.x = Math.max(-halfW, Math.min(halfW, this.x));
     this.y = Math.max(-halfH, Math.min(halfH, this.y));
 
-    // 山脚：避难所背后是不可翻越的山体
-    const sum = this.x + this.y;
-    if (sum < -9.6) {
-      const d = (-9.6 - sum) / 2;
-      this.x += d;
-      this.y += d;
+    // 海岛：海岸线不可通行，误入海里时拉回沙滩
+    if (world && world.keepOnLand) world.keepOnLand(this);
+    this.updateWeapons(dt, world);
+    return this.updateTool(dt, world);
+  }
+
+  updateWeapons(dt, world) {
+    if (!world) return;
+    this.weaponKills.length = 0;
+    this.missileCooldown = Math.max(0, this.missileCooldown - dt);
+    this.weaponEffects = this.weaponEffects.filter(e => (e.life -= dt) > 0);
+    const aimTarget = (world.zombies || []).filter(z => z.isAlive && Math.hypot(z.x - this.x, z.y - this.y) <= 12)
+      .sort((a, b) => Math.hypot(a.x - this.x, a.y - this.y) - Math.hypot(b.x - this.x, b.y - this.y))[0];
+    if (aimTarget) this.gunAim = Math.atan2(aimTarget.y - this.y, aimTarget.x - this.x);
+    this.gunClock += dt;
+    while (this.gunClock >= 0.1 - 1e-9) {
+      const target = (world.zombies || []).filter(z => z.isAlive && Math.hypot(z.x - this.x, z.y - this.y) <= 12)
+        .sort((a, b) => Math.hypot(a.x - this.x, a.y - this.y) - Math.hypot(b.x - this.x, b.y - this.y))[0];
+      if (!target || this.hp <= 0) { this.gunClock = 0; break; }
+      this.gunClock -= 0.1;
+      this.gunSide = 1 - this.gunSide;
+      this.gunAim = Math.atan2(target.y - this.y, target.x - this.x);
+      const muzzle = this.gunMuzzle(this.gunSide);
+      this.weaponEffects.push({ kind: 'tracer', x: muzzle.x, y: muzzle.y, z: muzzle.z, tx: target.x, ty: target.y, side: this.gunSide, life: 0.1 });
+      if (target.takeDamage(8)) this.weaponKills.push(target);
     }
+    for (let i = this.missiles.length - 1; i >= 0; i--) {
+      const m = this.missiles[i];
+      m.age += dt;
+      if (m.target && (m.target.isAlive || (m.target.hp > 0 && m.kind === 'building'))) {
+        m.tx = m.target.x; m.ty = m.target.y;
+      }
+      if (m.age < m.duration) continue;
+      this.missiles.splice(i, 1);
+      this.weaponEffects.push({ kind: 'blast', x: m.tx, y: m.ty, life: 0.5 });
+      for (const z of world.zombies || []) {
+        if (z.isAlive && Math.hypot(z.x - m.tx, z.y - m.ty) <= 3.5 && z.takeDamage(100)) this.weaponKills.push(z);
+      }
+      for (const b of (world.buildings || []).slice()) {
+        if (b.hp > 0 && !(world.inCamp && world.inCamp(b.x, b.y, -3.5)) && Math.hypot(b.x - m.tx, b.y - m.ty) <= 3.5 && b.takeDamage(120) && world.removeBuilding) world.removeBuilding(b);
+      }
+    }
+  }
+
+  launchMissile(world) {
+    if (!world || this.missileCooldown > 0 || this.hp <= 0) return false;
+    const zombies = (world.zombies || []).filter(z => z.isAlive);
+    const buildings = (world.buildings || []).filter(b => b.hp > 0 && typeof b.takeDamage === 'function' && !(world.inCamp && world.inCamp(b.x, b.y, -3.5)));
+    const candidates = zombies.map(target => ({ target, kind: 'zombie' })).concat(buildings.map(target => ({ target, kind: 'building' })));
+    candidates.sort((a, b) => Math.hypot(a.target.x - this.x, a.target.y - this.y) - Math.hypot(b.target.x - this.x, b.target.y - this.y));
+    const chosen = candidates[0];
+    if (!chosen) return false;
+    const model = this.getModel();
+    const bob = (this.bodyBob || 0) * 0.004;
+    const launch = along => {
+      const [u, v, z] = launcherPoint(model, this.missileTube, along);
+      return toWorld(this, u, v, z + bob);
+    };
+    this.missiles.push({ tx: chosen.target.x, ty: chosen.target.y, target: chosen.target, kind: chosen.kind,
+      age: 0, duration: 2, tube: this.missileTube, start: launch(0.52), control: launch(3.52) });
+    this.missileTube = (this.missileTube + 1) % 4;
+    this.missileCooldown = 2.5;
+    return true;
+  }
+
+  gunMuzzle(side) {
+    const [u, v, z] = gunPoint(this.getModel(), side, (this.gunAim ?? this.rotation) - this.rotation, 0.42, 0, 0.045);
+    return toWorld(this, u, v, z + (this.bodyBob || 0) * 0.004);
+  }
+
+  renderWeaponMounts(r, { depthU, depthV, depthZ }, foreground) {
+    const { ctx } = r;
+    const model = this.getModel();
+    const { geom: G } = model;
+    const bob = (this.bodyBob || 0) * 0.004;
+    const point = (u, v, z) => r.localPoint(this.x, this.y, this.rotation, u, v, z + bob);
+    const box = (u, v, z, du, dv, h, color) => {
+      const p = toWorld(this, u, v, z + bob, 1);
+      r.obox(p.x, p.y, p.z, du, dv, h, this.rotation, color,
+        { outline: '#292824', outlineWidth: 0.8, shadowAO: false });
+    };
+    const poly = (points, fill) => {
+      ctx.beginPath();
+      points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+      ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+      ctx.strokeStyle = '#2A2B27'; ctx.lineWidth = Math.max(0.55, r.camZoom * 0.75); ctx.stroke();
+    };
+    const tube = (socket, profile, colors) => {
+      const facets = 6;
+      const rings = profile.map(([along, radius]) => Array.from({ length: facets }, (_, i) => {
+        const angle = i * 2 * Math.PI / facets;
+        return point(...socket(along, radius * Math.cos(angle), radius * Math.sin(angle)));
+      }));
+      const rear = rings[0].slice().reverse();
+      const front = rings[rings.length - 1];
+      if (projectedWinding(rear) > 1e-8) poly(rear, colors[0]);
+      for (let n = 0; n < rings.length - 1; n++) {
+        for (let i = 0; i < facets; i++) {
+          const j = (i + 1) % facets;
+          const face = [rings[n][i], rings[n][j], rings[n + 1][j], rings[n + 1][i]];
+          if (projectedWinding(face) > 1e-8) poly(face, colors[(n + i) % colors.length]);
+        }
+      }
+      if (projectedWinding(front) > 1e-8) poly(front, '#282A26');
+    };
+    ctx.save();
+    if ((depthU < 0) === foreground) {
+      const mountZ = 0.67 + G.tailH;
+      box(G.launchU - 0.09, 0, mountZ - 0.06, 0.49, 0.48, G.launchZ - mountZ - 0.055, '#454746');
+      box(G.launchU - 0.06, 0, G.launchZ - 0.18, 0.54, G.launchV * 2 + 0.26, 0.11, model.palette.bucket);
+      const depth = index => {
+        const [u, v, z] = launcherPoint(model, index, 0);
+        return u * depthU + v * depthV + z * depthZ;
+      };
+      for (const index of [0, 1, 2, 3].sort((first, second) => depth(first) - depth(second))) {
+        tube((along, across, up) => launcherPoint(model, index, along, across, up),
+          [[-0.40, 0.10], [0.17, 0.10], [0.36, 0.069], [0.52, 0]], ['#6F7066', '#8C8C7E', '#50534C']);
+      }
+    }
+    const tilt = (this.gunAim ?? this.rotation) - this.rotation;
+    const side = Number((depthV >= 0) === foreground);
+    const v = side ? G.gunV : -G.gunV;
+    box(G.gunU, v * 0.91, G.gunZ - 0.14, 0.25, 0.20, 0.17, model.palette.bucket);
+    tube((along, across, up) => gunPoint(model, side, tilt, along, across, up + 0.045),
+      [[-0.16, 0.067], [0.17, 0.066], [0.21, 0.039], [0.42, 0.031]], ['#383A36', '#50514B', '#676961']);
+    ctx.restore();
+  }
+  renderWeapons(r) {
+    const ctx = r.ctx;
+    ctx.save();
+    for (const e of this.weaponEffects) {
+      const p = r.worldToScreen(e.x, e.y, e.kind === 'tracer' ? e.z : 0.2);
+      if (e.kind === 'tracer') {
+        const q = r.worldToScreen(e.tx, e.ty, 0.8);
+        ctx.strokeStyle = '#ffe88b'; ctx.lineWidth = 2 * r.camZoom;
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(255,126,32,' + Math.min(0.8, e.life * 2) + ')';
+        ctx.beginPath(); ctx.arc(p.x, p.y, (1 - e.life / 0.5) * 55 * r.camZoom, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    for (const m of this.missiles) {
+      const t = Math.min(1, m.age / m.duration);
+      const start = r.worldToScreen(m.start.x, m.start.y, m.start.z);
+      const control = r.worldToScreen(m.control.x, m.control.y, m.control.z);
+      const end = r.worldToScreen(m.tx, m.ty, 0.2);
+      const apex = r.worldToScreen(m.tx, m.ty, 10);
+      const project = progress => {
+        const u = 1 - progress;
+        return { x: u * u * u * start.x + 3 * u * u * progress * control.x + 3 * u * progress * progress * apex.x + progress * progress * progress * end.x,
+          y: u * u * u * start.y + 3 * u * u * progress * control.y + 3 * u * progress * progress * apex.y + progress * progress * progress * end.y };
+      };
+      const p = project(t);
+      const q = t === 0 ? control : project(Math.min(1, t + 0.001));
+      const angle = Math.atan2(q.y - p.y, q.x - p.x);
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(angle); ctx.scale(r.camZoom, r.camZoom);
+      ctx.translate(-22, 0);
+      const shape = (coords, color) => {
+        ctx.beginPath(); coords.forEach((v, i) => i ? ctx.lineTo(v[0], v[1]) : ctx.moveTo(v[0], v[1]));
+        ctx.closePath(); ctx.fillStyle = color; ctx.fill(); ctx.strokeStyle = '#343b35'; ctx.lineWidth = 1; ctx.stroke();
+      };
+      shape([[-19,-3],[-31,-7],[-26,0],[-31,7],[-19,3]], '#ff9d32');
+      shape([[-13,-4],[-20,-11],[-21,-3],[-19,0]], '#59645a');
+      shape([[-13,4],[-20,11],[-21,3],[-19,0]], '#465249');
+      shape([[-19,-5],[7,-5],[15,-3],[22,0],[15,3],[7,5],[-19,5]], '#b7bda9');
+      shape([[-19,-5],[7,-5],[15,-3],[22,0],[7,-1],[-19,-1]], '#e5e5d4');
+      shape([[-13,-5],[-10,-5],[-10,5],[-13,5]], '#b58a40');
+      shape([[10,-4],[16,-3],[22,0],[16,3],[10,4],[13,0]], '#68746a');
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // 地面履带痕迹（60 秒内逐渐淡出，可反复叠加）
+  drawTrackMarks(r) {
+    const marks = this.trackMarks;
+    if (!marks || !marks.length || !r.localPoint) return;
+    const ctx = r.ctx;
+    const cw = r.width || 0, ch = r.height || 0;
+    const model = this.getModel();
+    const { geom: G } = model;
+    const scale = vehicleScale(model);
+    ctx.save();
+    for (let i = 0; i < marks.length; i++) {
+      const mk = marks[i];
+      const k = 1 - mk.t / 60;
+      if (k <= 0) continue;
+      const c = r.localPoint(mk.x, mk.y, mk.a, 0, 0, 0.012);
+      if (cw && (c.x < -120 || c.x > cw + 120 || c.y < -120 || c.y > ch + 120)) continue;
+      const a = Math.max(0.05, k * 0.42);
+      const spacing = mk.v ?? G.trackV * scale;
+      const half = (mk.width ?? G.trackW * scale) / 2;
+      for (const sv of [-spacing, spacing]) {
+        const p1 = r.localPoint(mk.x, mk.y, mk.a, -0.72, sv - half, 0.012);
+        const p2 = r.localPoint(mk.x, mk.y, mk.a, 0.72, sv - half, 0.012);
+        const p3 = r.localPoint(mk.x, mk.y, mk.a, 0.72, sv + half, 0.012);
+        const p4 = r.localPoint(mk.x, mk.y, mk.a, -0.72, sv + half, 0.012);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y);
+        ctx.lineTo(p3.x, p3.y); ctx.lineTo(p4.x, p4.y);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(52,38,24,' + a + ')';
+        ctx.fill();
+        // 新鲜的痕迹上带履带齿纹，旧痕迹只剩压实的带面
+        if (mk.t < 12) {
+          ctx.strokeStyle = 'rgba(30,22,14,' + (a * 0.7) + ')';
+          ctx.lineWidth = Math.max(0.6, 1.1 * (r.camZoom || 1));
+          for (let u = -0.6; u <= 0.61; u += 0.3) {
+            const q1 = r.localPoint(mk.x, mk.y, mk.a, u, sv - half, 0.013);
+            const q2 = r.localPoint(mk.x, mk.y, mk.a, u, sv + half, 0.013);
+            ctx.beginPath();
+            ctx.moveTo(q1.x, q1.y);
+            ctx.lineTo(q2.x, q2.y);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+    ctx.restore();
   }
 
   // 履带碾过丧尸：车体矩形范围内的丧尸持续掉血，直接被压碎
@@ -204,8 +501,8 @@ class Excavator {
       const minDist = (b.size / 2 + 1.05);
       if (dist < minDist && b.isSolid()) {
         const push = (minDist - dist) || 0.1;
-        this.x += (dx / dist) * push;
-        this.y += (dy / dist) * push;
+        this.x += (dist ? dx / dist : -Math.cos(this.rotation)) * push;
+        this.y += (dist ? dy / dist : -Math.sin(this.rotation)) * push;
       }
     }
     // 地表物件 / 树木的实体碰撞体：不能直接开穿
@@ -216,17 +513,45 @@ class Excavator {
     if (world.resolveFence) world.resolveFence(this, 1.05);
   }
 
-  tryDig(world) {
-    if (this.digCooldown > 0 || this.isDigging) return false;
-    // 门槛与实际消耗一致：油箱里还剩 2 点就能挖最后一下
-    if (this.fuel < 2) return false;
+  tryDig() { return this.startTool('dig'); }
 
-    const targetX = this.x + Math.cos(this.rotation) * CONFIG.EXCAVATOR.DIG_RANGE;
-    const targetY = this.y + Math.sin(this.rotation) * CONFIG.EXCAVATOR.DIG_RANGE;
-    this.isDigging = true;
-    this.digTimer = 0.6;
-    this.digCooldown = 0.8;
-    this.fuel -= 2;
+  tryAttack() { return this.startTool('attack'); }
+
+  startTool(kind) {
+    const preset = ACTIONS[kind];
+    if (!preset || this.toolAction || this.hp <= 0 || this[kind + 'Cooldown'] > 0 || (kind === 'dig' && this.fuel < 2)) return false;
+    this.toolAction = { kind, elapsed: 0, contacted: false };
+    this.isDigging = kind === 'dig';
+    this.isAttacking = kind === 'attack';
+    this[kind + 'Timer'] = preset.duration;
+    this[kind + 'Cooldown'] = preset.cooldown;
+    if (this.isDigging) this.fuel -= 2;
+    return true;
+  }
+
+  updateTool(dt, world) {
+    const action = this.toolAction;
+    if (!action) return null;
+    const { kind } = action;
+    const preset = ACTIONS[kind];
+    action.elapsed = Math.min(preset.duration, action.elapsed + dt);
+    this[kind + 'Timer'] = preset.duration - action.elapsed;
+    let result = null;
+    if (world && this.hp > 0 && !action.contacted && action.elapsed >= preset.duration * preset.contact - 1e-9) {
+      action.contacted = true;
+      const x = this.x + Math.cos(this.rotation) * CONFIG.EXCAVATOR.DIG_RANGE;
+      const y = this.y + Math.sin(this.rotation) * CONFIG.EXCAVATOR.DIG_RANGE;
+      result = { kind, x, y, ...(kind === 'dig' ? this.resolveDig(world, x, y) : this.resolveAttack(world, x, y)) };
+    }
+    if (this[kind + 'Timer'] <= 1e-9 || this.hp <= 0) {
+      this.toolAction = null;
+      this.isDigging = this.isAttacking = false;
+      this[kind + 'Timer'] = 0;
+    }
+    return result;
+  }
+
+  resolveDig(world, targetX, targetY) {
     this.dirt = Math.min(1, this.dirt + 0.25);
 
     const building = world.findBuildingAt(targetX, targetY);
@@ -275,13 +600,7 @@ class Excavator {
     return { success: true, action: 'dig_empty' };
   }
 
-  tryAttack(world) {
-    if (this.attackCooldown > 0 || this.isAttacking) return false;
-    const targetX = this.x + Math.cos(this.rotation) * CONFIG.EXCAVATOR.DIG_RANGE;
-    const targetY = this.y + Math.sin(this.rotation) * CONFIG.EXCAVATOR.DIG_RANGE;
-    this.isAttacking = true;
-    this.attackTimer = 0.4;
-    this.attackCooldown = 0.6;
+  resolveAttack(world, targetX, targetY) {
     const zombies = world.getZombiesInCone(this.x, this.y,
       CONFIG.EXCAVATOR.DIG_RANGE + 1, this.rotation, Math.PI / 3).filter(z => z.isAlive);
     const killed = [];
@@ -339,335 +658,33 @@ class Excavator {
     return false;
   }
 
-  // 精灵图渲染：素材缺失时返回 false，自动走下方矢量绘制
-  renderSprite(r) {
-    let state = 'idle';
-    let progress = null;
-    if (this.isDigging) {
-      state = 'dig';
-      progress = 1 - Math.max(0, this.digTimer) / 0.6;
-    } else if (this.isAttacking) {
-      state = 'attack';
-      progress = 1 - Math.max(0, this.attackTimer) / 0.4;
-    } else if (this.moving) {
-      state = 'move';
-    }
-
-    const drawn = Sprites.draw(r, 'excavator', this.x, this.y, this.z, {
-      state: state,
-      progress: progress,
-      rotation: this.rotation,
-      time: r.time
-    });
-    if (!drawn) return false;
-
-    r.healthBar(this.x, this.y, 1.35, this.hp, this.maxHp, 56);
-    this.renderFuelBar(r, this.x, this.y);
-    return true;
-  }
-
-  // ==========================================================
-  render(renderer) {
-    const r = renderer;
-    if (this.renderSprite(r)) return;
-    const x = this.x, y = this.y, a = this.rotation;
-    const bob = this.bodyBob * 0.004;
-    const P = (u, v, z) => r.localPoint(x, y, a, u, v, z + bob);
-
-    // 车体视觉放大 40%：以履带着地点为锚点，避免放大后悬空
-    const ctxS = r.ctx;
-    const EX_SCALE = 1.4;
-    const anchor = r.worldToScreen(x, y, 0);
-    ctxS.save();
-    ctxS.translate(anchor.x, anchor.y);
-    ctxS.scale(EX_SCALE, EX_SCALE);
-    ctxS.translate(-anchor.x, -anchor.y);
-
-    // 投影
-    r.shadow(x, y, 1.35, 0.85, 0.5);
-
-    // 夜间/暴雨车灯（地面光锥）
-    if (r.darkK > 0.18) {
-      const ctxL = r.ctx;
-      const p0 = P(0.7, 0, 0.5);
-      const p1 = P(5.6, 2.2, 0);
-      const p2 = P(5.6, -2.2, 0);
-      const R = Math.abs(p1.x - p0.x) + Math.abs(p1.y - p0.y) + 30;
-      ctxL.save();
-      const g = ctxL.createRadialGradient(p0.x, p0.y, 0, p0.x, p0.y, R * 0.75);
-      g.addColorStop(0, 'rgba(255,240,196,' + (0.42 * r.darkK) + ')');
-      g.addColorStop(0.6, 'rgba(255,228,164,' + (0.16 * r.darkK) + ')');
-      g.addColorStop(1, 'rgba(255,228,164,0)');
-      ctxL.fillStyle = g;
-      ctxL.beginPath();
-      ctxL.moveTo(p0.x, p0.y);
-      ctxL.lineTo(p1.x, p1.y);
-      ctxL.lineTo(p2.x, p2.y);
-      ctxL.closePath();
-      ctxL.fill();
-      ctxL.restore();
-    }
-
-    // 行驶尘土
-    if (Math.abs(this.trackAnimation) > 0.1) {
-      const ctx = r.ctx;
-      ctx.save();
-      for (let i = 0; i < 3; i++) {
-        const d = 0.9 + i * 0.35;
-        const px = x - Math.cos(a) * d, py = y - Math.sin(a) * d;
-        const p = r.worldToScreen(px, py, 0.05);
-        const R = (0.5 - i * 0.12) * 32 * r.camZoom;
-        const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, R);
-        g.addColorStop(0, 'rgba(214,192,158,0.42)');
-        g.addColorStop(1, 'rgba(214,192,158,0)');
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, R, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-
-    // 局部坐标 → 世界坐标
-    const cosA = Math.cos(a), sinA = Math.sin(a);
-    const W2 = (u, v) => ({ x: x + u * cosA - v * sinA, y: y + u * sinA + v * cosA });
-
-    // ---------- 履带 ----------
-    for (const side of [-0.46, 0.46]) {
-      const c = W2(0, side);
-      r.obox(c.x, c.y, 0, 1.98, 0.38, 0.34, a, '#3A3733', { outline: '#1D1A16' });
-      const ctxT = r.ctx;
-      ctxT.save();
-      ctxT.strokeStyle = 'rgba(255,255,255,0.13)';
-      ctxT.lineWidth = 1;
-      for (let i = -3; i <= 3; i++) {
-        const p1 = P(i * 0.26, side - 0.19, 0.35);
-        const p2 = P(i * 0.26, side + 0.19, 0.35);
-        ctxT.beginPath(); ctxT.moveTo(p1.x, p1.y); ctxT.lineTo(p2.x, p2.y); ctxT.stroke();
-      }
-      ctxT.restore();
-      const dw = W2(0.84, side);
-      r.cylinder(dw.x, dw.y, 0.16, 0.14, 0.15, '#5E5E5E');
-    }
-    // 履带之间底板
-    r.obox(x, y, 0.05, 1.6, 0.56, 0.2, a, '#48443D', { outline: '#26231E' });
-
-    // ---------- 回转底座 ----------
-    r.obox(x, y, 0.25, 1.46, 0.98, 0.16, a, '#B78B22', { outline: '#7E5C10' });
-
-    // ---------- 车身上部 ----------
-    r.obox(x, y, 0.41, 1.44, 0.96, 0.56, a, '#E8B430', { outline: '#96700F' });
-    // 车身下缘暗带
-    const ctxBody = r.ctx;
-    ctxBody.save();
-    ctxBody.strokeStyle = 'rgba(110,78,12,0.5)';
-    ctxBody.lineWidth = 2;
-    const bl1 = P(-0.72, 0.48, 0.47), bl2 = P(0.72, 0.48, 0.47);
-    ctxBody.beginPath(); ctxBody.moveTo(bl1.x, bl1.y); ctxBody.lineTo(bl2.x, bl2.y); ctxBody.stroke();
-    ctxBody.restore();
-
-    // 配重
-    const cwC = W2(-0.86, 0);
-    r.obox(cwC.x, cwC.y, 0.41, 0.32, 0.94, 0.62, a, '#5A4A34', { outline: '#33271A' });
-    // 配重黄黑警示
-    const ctx0 = r.ctx;
-    const cwA = P(-1.02, 0.30, 0.55), cwB = P(-1.02, -0.30, 0.55);
-    const cwC2 = P(-1.02, -0.30, 0.82), cwD = P(-1.02, 0.30, 0.82);
-    ctx0.save();
-    ctx0.beginPath();
-    ctx0.moveTo(cwA.x, cwA.y); ctx0.lineTo(cwB.x, cwB.y);
-    ctx0.lineTo(cwC2.x, cwC2.y); ctx0.lineTo(cwD.x, cwD.y);
-    ctx0.closePath(); ctx0.clip();
-    for (let i = -30; i < 70; i += 9) {
-      ctx0.strokeStyle = (i % 18 === 0) ? '#E8C33E' : '#2B2318';
-      ctx0.lineWidth = 5 * r.camZoom;
-      ctx0.beginPath();
-      ctx0.moveTo(cwD.x + i * r.camZoom, cwD.y - 40 * r.camZoom);
-      ctx0.lineTo(cwD.x + (i + 26) * r.camZoom, cwD.y + 40 * r.camZoom);
-      ctx0.stroke();
-    }
-    ctx0.restore();
-
-    // 发动机罩
-    const hd = W2(0.46, -0.06);
-    r.obox(hd.x, hd.y, 0.41, 0.62, 0.8, 0.46, a, '#D9A81F', { outline: '#96741A' });
-    // 散热格栅
-    const ctxG = r.ctx;
-    ctxG.save();
-    ctxG.strokeStyle = 'rgba(45,34,18,0.5)';
-    ctxG.lineWidth = 1.3;
-    for (let i = 0; i < 5; i++) {
-      const p1 = P(0.77, -0.28 + i * 0.14, 0.5);
-      const p2 = P(0.77, -0.28 + i * 0.14, 0.8);
-      ctxG.beginPath(); ctxG.moveTo(p1.x, p1.y); ctxG.lineTo(p2.x, p2.y); ctxG.stroke();
-    }
-    ctxG.restore();
-
-    // 排气管
-    const exP = W2(0.46, -0.3);
-    r.cylinder(exP.x, exP.y, 0.84, 0.075, 0.42, '#4A4A4A');
-
-    // ---------- 驾驶室 ----------
-    const cb = W2(-0.3, 0.2);
-    r.obox(cb.x, cb.y, 0.41, 0.64, 0.54, 0.62, a, '#2F6C97', { outline: '#1C4A6B' });
-
+  render(r) {
+    this.renderSmoke(r);
     const ctx = r.ctx;
-    const glass = (pts, alpha) => {
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(158,212,236,' + alpha + ')';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(24,54,74,0.9)';
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-    };
-    // 前挡风
-    glass([P(0.03, -0.02, 0.58), P(0.03, 0.42, 0.58), P(0.03, 0.42, 0.92), P(0.03, -0.02, 0.92)], 0.9);
-    // 侧窗
-    glass([P(-0.6, 0.47, 0.58), P(0.01, 0.47, 0.58), P(0.01, 0.47, 0.92), P(-0.6, 0.47, 0.92)], 0.72);
-    // 司机
-    const hp = P(-0.3, 0.2, 0.78);
-    ctx.beginPath(); ctx.arc(hp.x, hp.y, 3.6 * r.camZoom, 0, Math.PI * 2);
-    ctx.fillStyle = '#5B4231'; ctx.fill();
-    ctx.beginPath(); ctx.arc(hp.x - 0.8, hp.y - 1.3 * r.camZoom, 2.5 * r.camZoom, 0, Math.PI * 2);
-    ctx.fillStyle = '#E8B98E'; ctx.fill();
-
-    // 警示灯
-    const bc = W2(-0.3, 0.2);
-    r.box(bc.x, bc.y, 1.03, 0.12, 0.12, 0.1, '#E15241',
-      { outline: '#9A2E20', outlineWidth: 0.8, shadowAO: false, rim: false });
-
-    // ---------- 车顶黄色作业灯 ----------
-    // 灯杆 + 灯罩 + 灯泡；真正的照明光晕在光照层之后由 renderWorkLight 绘制，
-    // 否则会被夜色/沙暴的压暗盖掉，导致夜里看不见挖掘机。
-    const lampFoot = P(-0.3, 0.2, 1.12);
-    const lampHead = P(-0.3, 0.2, 1.5);
+    const scale = vehicleScale(this.getModel());
+    const anchor = r.worldToScreen(this.x, this.y, 0);
     ctx.save();
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = '#241F19';
-    ctx.lineWidth = 3.6 * r.camZoom;
-    ctx.beginPath(); ctx.moveTo(lampFoot.x, lampFoot.y); ctx.lineTo(lampHead.x, lampHead.y); ctx.stroke();
-    ctx.strokeStyle = '#9A9184';
-    ctx.lineWidth = 1.7 * r.camZoom;
-    ctx.beginPath(); ctx.moveTo(lampFoot.x, lampFoot.y); ctx.lineTo(lampHead.x, lampHead.y); ctx.stroke();
+    ctx.translate(anchor.x, anchor.y);
+    ctx.scale(scale, scale);
+    ctx.translate(-anchor.x, -anchor.y);
+    r.shadow(this.x, this.y, 1.39, 0.86, 0.45);
+    drawExcavator(r, this);
     ctx.restore();
-    // 灯罩
-    const lampW = W2(-0.3, 0.2);
-    r.obox(lampW.x, lampW.y, 1.46, 0.34, 0.24, 0.12, a, '#3A362F',
-      { outline: '#1E1B16', outlineWidth: 0.8, shadowAO: false, rim: false });
-    // 灯泡（自发光）
-    const bulbp = P(-0.3, 0.2, 1.42);
-    const lit = r.darkK > 0.18;
-    const bulbG = ctx.createRadialGradient(bulbp.x, bulbp.y, 0, bulbp.x, bulbp.y, 7 * r.camZoom);
-    bulbG.addColorStop(0, lit ? 'rgba(255,250,214,0.98)' : 'rgba(226,220,196,0.9)');
-    bulbG.addColorStop(1, lit ? 'rgba(255,212,104,0)' : 'rgba(198,192,170,0)');
-    ctx.beginPath();
-    ctx.arc(bulbp.x, bulbp.y, 7 * r.camZoom, 0, Math.PI * 2);
-    ctx.fillStyle = bulbG;
-    ctx.fill();
-
-    // ---------- 吊臂 / 斗杆 / 挖斗 ----------
-    const boomBase = P(0.22, 0, 0.8);
-    const boomElbow = P(1.18, 0, 1.72);
-    const stickEnd = P(1.72 + Math.abs(this.bucketRotation) * 0.25, 0, 1.02 - this.bucketRotation * 0.2);
-
-    const drawBeam = (p1, p2, w, color, oc) => {
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = oc;
-      ctx.lineWidth = w + 2.2;
-      ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = w;
-      ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
-      // 高光
-      ctx.strokeStyle = 'rgba(255,255,255,0.3)';
-      ctx.lineWidth = w * 0.28;
-      ctx.beginPath();
-      ctx.moveTo(p1.x, p1.y - w * 0.22);
-      ctx.lineTo(p2.x, p2.y - w * 0.22);
-      ctx.stroke();
-    };
-
-    drawBeam(boomBase, boomElbow, 10 * r.camZoom, '#D9A21F', '#8E6A14');
-    drawBeam(boomElbow, stickEnd, 7.5 * r.camZoom, '#C79A26', '#856217');
-
-    // 液压缸
-    ctx.strokeStyle = '#B9C2C7';
-    ctx.lineWidth = 3 * r.camZoom;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(P(0.5, 0, 0.62).x, P(0.5, 0, 0.62).y);
-    ctx.lineTo(P(0.95, 0, 1.35).x, P(0.95, 0, 1.35).y);
-    ctx.stroke();
-
-    // 挖斗
-    const bucketCenter = stickEnd;
-    const ang = Math.atan2(bucketCenter.y - boomElbow.y, bucketCenter.x - boomElbow.x);
-    ctx.save();
-    ctx.translate(bucketCenter.x, bucketCenter.y);
-    ctx.rotate(ang + this.bucketRotation * 0.55);
-    const bz = r.camZoom;
-    ctx.beginPath();
-    ctx.moveTo(-4 * bz, -13 * bz);
-    ctx.lineTo(15 * bz, -16 * bz);
-    ctx.lineTo(21 * bz, -4 * bz);
-    ctx.lineTo(21 * bz, 4 * bz);
-    ctx.lineTo(15 * bz, 16 * bz);
-    ctx.lineTo(-4 * bz, 13 * bz);
-    ctx.closePath();
-    const bg = ctx.createLinearGradient(0, -16 * bz, 0, 16 * bz);
-    bg.addColorStop(0, '#8E8E8E');
-    bg.addColorStop(0.5, '#6A6A6A');
-    bg.addColorStop(1, '#4A4A4A');
-    ctx.fillStyle = bg;
-    ctx.fill();
-    ctx.strokeStyle = '#2A2A2A';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-    // 斗齿
-    ctx.fillStyle = '#2A2A2A';
-    for (let i = 0; i < 4; i++) {
-      ctx.beginPath();
-      ctx.moveTo(15 * bz + i * 2 * bz, 16 * bz);
-      ctx.lineTo(15 * bz + i * 2 * bz + 2.4 * bz, 20 * bz);
-      ctx.lineTo(15 * bz + i * 2 * bz + 4.2 * bz, 16 * bz);
-      ctx.closePath();
-      ctx.fill();
-    }
-    // 斗内泥土
-    if (this.dirt > 0 || this.totalCarried > 0) {
-      ctx.fillStyle = '#8A6239';
-      ctx.beginPath();
-      ctx.moveTo(-1 * bz, -6 * bz);
-      ctx.lineTo(15 * bz, -8 * bz);
-      ctx.lineTo(15 * bz, 8 * bz);
-      ctx.lineTo(-1 * bz, 6 * bz);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // ---------- 车灯 ----------
-    const lampL = P(0.78, 0.34, 0.52);
-    const lampR = P(0.78, -0.34, 0.52);
-    for (const lp of [lampL, lampR]) {
-      ctx.beginPath();
-      ctx.arc(lp.x, lp.y, 3.4 * r.camZoom, 0, Math.PI * 2);
-      ctx.fillStyle = this.fuel > 0 ? '#FFF3C0' : '#8A8A8A';
-      ctx.fill();
-      ctx.strokeStyle = '#3A332A';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
-
-    // ---------- 屏幕UI（不随车体放大，保持可读） ----------
-    ctxS.restore();
-    r.healthBar(x, y, 1.35, this.hp, this.maxHp, 56);
-    this.renderFuelBar(r, x, y);
   }
 
+  renderSmoke(r) {
+    const { ctx } = r;
+    for (const smoke of this.smoke) {
+      const center = r.worldToScreen(smoke.x, smoke.y, smoke.z);
+      const radius = Math.max(2.5, 32 * r.camZoom * smoke.r);
+      const alpha = Math.pow(1 - smoke.age / smoke.life, 1.4) * 0.70 * smoke.dark;
+      const fill = ctx.createRadialGradient(center.x, center.y, 0, center.x, center.y, radius);
+      fill.addColorStop(0, 'rgba(52,48,44,' + alpha + ')');
+      fill.addColorStop(1, 'rgba(96,90,82,0)');
+      ctx.fillStyle = fill;
+      ctx.beginPath(); ctx.arc(center.x, center.y, radius, 0, Math.PI * 2); ctx.fill();
+    }
+  }
   // 车顶作业灯的照明光晕。
   // 必须在 renderer.applyLighting()（夜色/沙暴压暗）之后绘制，用加法混合把
   // 机身和周围地面重新提亮，否则夜里/恶劣天气整台车会被压成黑影。
@@ -687,7 +704,9 @@ class Excavator {
     const flick = 0.95 + Math.sin(r.time * 9.1) * 0.03 + Math.sin(r.time * 3.3) * 0.03;
     const k = nk * low * flick;
     if (k <= 0.01) return;
-    const top = r.worldToScreen(this.x, this.y, 1.52);
+    const G = this.getModel().geom;
+    const lamp = toWorld(this, G.cabU + G.cabW * 0.32, G.cabV, G.cabZ1 + 0.08 + this.bodyBob * 0.004);
+    const top = r.worldToScreen(lamp.x, lamp.y, lamp.z);
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -752,39 +771,6 @@ class Excavator {
   }
 
 
-  renderFuelBar(r, x, y) {
-    const ctx = r.ctx;
-    const p = r.worldToScreen(x, y, 0);
-    const z = r.camZoom;
-    const w = 56 * z, h = 6 * z;
-    const bx = p.x - w / 2, by = p.y + 26 * z;
-    ctx.save();
-    r.roundRect(bx - 2, by - 2, w + 4, h + 4, 4, 'rgba(26,16,8,0.8)', 'rgba(255,240,210,0.3)', 1);
-    ctx.fillStyle = 'rgba(40,28,18,0.9)';
-    ctx.fillRect(bx, by, w, h);
-    const ratio = this.fuel / this.maxFuel;
-    const g = ctx.createLinearGradient(0, by, 0, by + h);
-    g.addColorStop(0, ratio > 0.3 ? '#FFD36A' : '#F09080');
-    g.addColorStop(1, ratio > 0.3 ? '#E8A22C' : '#D1503E');
-    ctx.fillStyle = g;
-    ctx.fillRect(bx, by, w * ratio, h);
-    ctx.restore();
-
-    if (this.totalCarried > 0) {
-      ctx.save();
-      ctx.font = UI.font((11 * z), true, 'sans-serif');
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = 'rgba(30,20,12,0.9)';
-      ctx.lineWidth = 3.5;
-      const label = this.totalCarried + '/' + CONFIG.EXCAVATOR.CARRY_CAPACITY;
-      ctx.strokeText(label, p.x, by + 20 * z);
-      ctx.fillStyle = '#FFD87A';
-      ctx.fillText(label, p.x, by + 20 * z);
-      ctx.restore();
-    }
-  }
 }
 
 module.exports = { Excavator };

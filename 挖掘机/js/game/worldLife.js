@@ -4,7 +4,7 @@ const { CONFIG } = require('../engine/config.js');
 const { Zombie } = require('../entities/zombie.js');
 const { NPC } = require('../entities/npc.js');
 const { ResourceDrop } = require('../entities/resource.js');
-const { REGIONS } = require('./worldRegions.js');
+const { REGIONS, isSeaAt, ISLAND } = require('./worldRegions.js');
 
 class WorldLife {
   getRandomZombieType() {
@@ -358,18 +358,33 @@ class WorldLife {
     return z;
   }
 
-  // 可活动区域：世界边界内，且不能穿到避难所背后的山体里
+  // 可活动区域：世界边界内（营地已移到海岛正中，不再有山体阻挡）
   clampToPlayArea(x, y) {
     const half = this.width / 2 - 1;
     x = Math.max(-half, Math.min(half, x));
     y = Math.max(-half, Math.min(half, y));
-    const sum = x + y;
-    if (sum < -4.6) {
-      const d = (-4.6 - sum) / 2;
-      x += d;
-      y += d;
+    // 海岛：海面不可通行，逐格回推到最近的沙滩/陆地
+    const land = this.seaClamp(x, y);
+    return land;
+  }
+
+  // 把坐标从海里拉回岛上（朝海岛中心方向回推，海岸线按噪声起伏）
+  seaClamp(x, y) {
+    let guard = 0;
+    while (isSeaAt(x, y) && guard++ < 32) {
+      x = ISLAND.cx + (x - ISLAND.cx) * 0.985;
+      y = ISLAND.cy + (y - ISLAND.cy) * 0.985;
     }
     return { x, y };
+  }
+
+  // 实体误入海里时拉回岸边（挖掘机 / 载具用）
+  keepOnLand(e) {
+    if (!e || !isSeaAt(e.x, e.y)) return false;
+    const p = this.seaClamp(e.x, e.y);
+    e.x = p.x;
+    e.y = p.y;
+    return true;
   }
 
   spawnZombies() {
@@ -403,6 +418,15 @@ class WorldLife {
     wx.flash = Math.max(0, wx.flash - dt * 2.6);
     if (this.lastThunder > 0) this.lastThunder -= dt;
 
+    // 恶劣天气暂时关闭：强制回到晴天（蓝天白云），天气系统本身照常运转
+    if (CONFIG.HARSH_WEATHER_OFF) {
+      this.weather = CW.CLEAR;
+      wx.target = CW.CLEAR;
+      wx.flash = 0;
+      wx.bolt = null;
+      this.visibilityFactor = 1;
+    }
+
     // 外部直接改 weather（例如沙暴事件）时同步目标
     if (this.weather !== wx.target) {
       wx.target = this.weather;
@@ -424,7 +448,7 @@ class WorldLife {
     wx.timer -= dt;
     if (wx.timer <= 0 && wx.type === wx.target && wx.k >= 0.995) {
       const night = this.clock != null && (this.clock > 0.66 || this.clock < 0.06);
-      const pool = [
+      const pool = CONFIG.HARSH_WEATHER_OFF ? [[CW.CLEAR, 100]] : [
         [CW.CLEAR, 26], [CW.CLEAR, 22],
         [CW.CLOUDY, 18],
         [CW.SANDSTORM, 16],

@@ -329,6 +329,8 @@ class CampEditor {
 
     if (this.editMode) {
       this.ui.showShelterPanel = false;
+      this.ui.showGarage = false;
+      this.ui.showModelPanel = false;
       for (const k in this.actions) this.actions[k] = false;
       this._editBackup = this.world.campStructures.map(s => ({ id: s.id, u: s.u, v: s.v, rot: s.rot || 0 }));
       this._editClock = this.clock;

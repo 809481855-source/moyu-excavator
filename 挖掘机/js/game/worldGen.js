@@ -86,9 +86,9 @@ class WorldGen {
   _generateWorldBody() {
     const halfW = this.width / 2;
 
-    // 先规划营地（栅栏 + 主街 + 固定建筑槽位），再生成背后的山体
+    // 先规划营地（栅栏 + 主街 + 固定建筑槽位）
+    // 海岛布局：营地居中，营地后方不再有山体，四周都是海岛荒野
     this.generateCamp();
-    this.buildMountains();
     // 公路网：中央大道贯穿旧城区，支路连接小镇 / 村庄 / 湖区 / 工业区
     this.buildRoads();
     // 分区建筑（森林哨站、望沙镇、旧城区、青禾村、湖区、工业区、军事禁区）
@@ -164,7 +164,7 @@ class WorldGen {
       if (this.inCamp(p.x, p.y, -(campGap || 6))) continue;
       const tl = this.getTileAt(p.x, p.y);
       if (!tl) continue;
-      if (tl.type === 'water' || tl.type === 'mud') continue;
+      if (tl.type === 'water' || tl.type === 'mud' || tl.type === 'sea') continue;
       return p;
     }
     return null;
@@ -180,7 +180,22 @@ class WorldGen {
     for (const o of pts) {
       const tl = this.getTileAt(b.x + o[0], b.y + o[1]);
       if (!tl) return false;
-      if (tl.type === 'water' || tl.type === 'mud') return false;
+      if (tl.type === 'water' || tl.type === 'mud' || tl.type === 'sea') return false;
+    }
+    // 建筑绝不允许压在路面上：用建筑外接圆半径做保守判定，
+    // 保证旋转后的任何一个角都在沥青之外（沿路铺面也至少留 0.1 的路肩）。
+    const bu = b.x + b.y, bv = b.x - b.y;
+    const rOut = Math.hypot(b.sx, b.sy) * 0.5;
+    for (const rd of ROADS) {
+      const du = rd.u2 - rd.u1, dv = rd.v2 - rd.v1;
+      const len = Math.hypot(du, dv) || 1;
+      const cx = (rd.u1 + rd.u2) / 2, cy = (rd.v1 + rd.v2) / 2;
+      if (Math.hypot(cx - bu, cy - bv) > len / 2 + rd.w / 2 + rOut + 2) continue;
+      let t = ((bu - rd.u1) * du + (bv - rd.v1) * dv) / (len * len);
+      t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(bu - (rd.u1 + du * t), bv - (rd.v1 + dv * t));
+      const need = rd.w / 2 + rOut + (b.roadside ? 0.1 : 0.35);
+      if (d < need) return false;
     }
     return true;
   }
@@ -400,38 +415,43 @@ class WorldGen {
 
     // 中央广场：火桶、木箱、轮胎、木板，形成营地的生活重心
     add(20.0, -4.4, 'fireBarrel', 1.05);
-    add(18.6, -3.6, 'crateStack', 0.95);
-    add(21.8, -3.8, 'crateStack', 0.85);
+    add(21.6, -3.6, 'crateStack', 0.85);
     add(21.0, 4.2, 'tireStack', 0.95);
-    add(18.8, 4.0, 'planks', 1.0, 0.4);
-    add(20.4, 5.2, 'barrelCluster', 0.9);
+    add(18.8, 4.4, 'planks', 1.0, 0.4);
 
-    // 仓库前院：集装箱与木箱堆
-    add(10.0, 4.6, 'container', 1.0, 0.0);
-    add(8.3, 5.4, 'crateStack', 1.0);
-    add(11.8, 5.0, 'barrelCluster', 0.9);
+    // 生活区：晾衣绳、破帐篷、水桶
+    add(13.0, -4.6, 'clothesline', 1.0, 0.1);
+    add(13.2, 4.8, 'tentCamp', 0.9, 0.3);
+    add(21.2, 5.0, 'barrelCluster', 0.9);
+    add(8.0, 4.4, 'barrel', 1.0);
 
-    // 工坊：废轮胎与工具架
-    add(10.0, -4.6, 'tireStack', 0.95);
-    add(11.7, -5.2, 'planks', 1.0, 0.7);
+    // 工业区（左翼）：集装箱、油桶阵、管材、轮胎堆
+    add(12.4, -12.6, 'container', 1.0, 0.0);
+    add(9.2, -19.6, 'crateStack', 1.0);
+    add(16.2, -19.8, 'planks', 1.1, 0.5);
+    add(23.4, -19.6, 'barrelCluster', 1.0);
+    add(29.6, -19.8, 'tireStack', 1.0);
+    add(33.0, -12.4, 'barrelCluster', 0.9);
+    add(26.6, -12.2, 'planks', 0.9, 1.2);
+    add(19.4, -12.4, 'tireStack', 0.9);
 
-    // 宿舍生活区：晾衣绳、破帐篷
-    add(17.0, -5.0, 'clothesline', 1.0, 0.1);
-    add(15.2, -5.4, 'tentCamp', 0.9, 0.3);
-
-    // 厨房后场：燃料桶与水桶
-    add(17.0, 5.2, 'barrelCluster', 0.9);
-    add(18.6, 5.5, 'barrel', 1.0);
-
-    // 菜园：水桶与木板
-    add(24.0, -5.1, 'barrel', 1.0);
-    add(25.5, -5.4, 'planks', 0.9, 0.2);
-
-    // 水塔 / 炼油区：成排油桶
-    add(31.0, -5.0, 'barrelCluster', 1.0);
-    add(32.5, -5.3, 'barrel', 1.0);
-    add(31.0, 5.1, 'barrelCluster', 1.0);
-    add(32.4, 5.6, 'barrelCluster', 0.9);
+    // 军事区（右翼）：沙袋墙、弹药箱、拒马、帐篷、探照灯
+    add(9.4, 12.4, 'sandbagWall', 1.0, Math.PI / 4);
+    add(17.2, 12.2, 'sandbagWall', 1.0, Math.PI / 4);
+    add(12.4, 19.6, 'crateStack', 1.0);
+    add(20.4, 19.8, 'barrelCluster', 0.9);
+    add(26.4, 19.6, 'hedgehog', 0.9);
+    add(30.2, 12.6, 'tentCamp', 1.0, 0.6);
+    add(23.0, 12.4, 'ammoBox', 1.0);
+    add(33.0, 16.0, 'hedgehog', 0.9);
+    // 内院东侧门：沙袋工事与照明
+    add(20.4, 20.4, 'sandbagWall', 1.0, Math.PI / 4);
+    add(14.6, 20.6, 'hedgehog', 0.95);
+    add(11.4, 20.8, 'barrelCluster', 0.9);
+    // 内院院内：集装箱仓、弹药堆、待修军车
+    add(33.2, 20.4, 'container', 1.0, 0.0);
+    add(6.4, 20.2, 'crateStack', 0.95);
+    add(31.2, 12.4, 'wreck', 0.95, 1.1);
 
     // 大门内侧：岗亭沙袋与两侧引导
     add(37.4, -4.4, 'sandbagWall', 1.0, Math.PI / 4);
@@ -439,8 +459,8 @@ class WorldGen {
     add(36.9, 0.0, 'campSign', 1.0);
 
     // 停放在营地里的车辆
-    add(13.4, 4.5, 'wreck', 0.95, 0.35);
-    add(14.2, -3.9, 'motorcycle', 0.9, -0.4);
+    add(13.4, 5.4, 'wreck', 0.95, 0.35);
+    add(14.2, -4.2, 'motorcycle', 0.9, -0.4);
 
     return added;
   }
@@ -671,7 +691,7 @@ class WorldGen {
     this._buildMilitary();
     this._buildWreck();
     this._buildRoadside();
-    this._scatterWildBuildings();
+    this._buildHamlets();
     this._buildWildSites();
   }
 
@@ -695,6 +715,7 @@ class WorldGen {
       b.rotation = rot || 0;
       b.zone = o.zone || 'wild';
       b.site = o.site || null;
+      b.roadside = !!o.roadside;
       if (!this.canBuildOnGround(b)) return null;
       if (!this.canPlaceBuilding(b)) return null;
       this.buildings.push(b);
@@ -726,9 +747,11 @@ class WorldGen {
     const residential = ['house_ruin', 'house_ruin', 'garage', 'school_bus', 'diner'];
     const edge = ['warehouse', 'concrete_plant', 'solar_farm', 'stack', 'fuel_cistern'];
 
-    // 规划好的开敞空间：市中心小广场 + 两处公园 + 一处停车场，
+    // 规划好的开敞空间：市中心小广场 + 三处公园 + 一处停车场，
     // 让城市有明确的“密—疏—密”节奏，而不是均匀铺满
-    const OPEN_LOTS = { '1,2': 'plaza', '2,4': 'park', '0,4': 'park', '3,1': 'parking' };
+    const OPEN_LOTS = { '1,2': 'plaza', '2,4': 'park', '0,4': 'park', '3,1': 'parking', '3,4': 'park' };
+    // 倒塌街区：整块只剩残垣断壁，是城区里的“负空间”，也是绝佳的物资点
+    const RUBBLE_LOTS = { '0,1': 1, '2,0': 1, '1,5': 1 };
 
     for (let iu = 0; iu < CU.length; iu++) {
       for (let iv = 0; iv < CV.length; iv++) {
@@ -738,13 +761,17 @@ class WorldGen {
         if (au <= 8 && av <= 9) {
           types = core; density = 0.95;          // 市中心：商圈，几乎满铺
         } else if (av <= 18) {
-          types = commercial; density = 0.86;    // 沿街商业
+          types = commercial; density = 0.9;     // 沿街商业
         } else {
-          types = residential; density = 0.7;    // 住宅外圈，带院子
+          types = residential; density = 0.78;   // 住宅外圈，带院子
         }
         if (au >= 18 && av >= 18) {
           types = edge; density = 0.5; scale = 0.8;   // 城市边缘：仓库与堆场
         }
+        // 到市中心的距离决定衰减：越靠外越稀，形成明确的密度梯度
+        const rad = Math.hypot(au, av);
+        const grad = Math.max(0.62, Math.min(1.05, 1.2 - rad / 75));
+        density *= grad;
         const open = OPEN_LOTS[iu + ',' + iv];
         if (open || rng() > density * 1.02) {
           this.buildingLots.push({
@@ -752,6 +779,22 @@ class WorldGen {
             x: (rg.u + cu + rg.v + cv) / 2,
             y: (rg.u + cu - rg.v - cv) / 2,
             kind: open || 'city'
+          });
+          continue;
+        }
+        // 倒塌街区：只留三四处残垣，其余全是废墟空地
+        if (RUBBLE_LOTS[iu + ',' + iv]) {
+          for (let k = 0; k < 4; k++) {
+            const a = rng() * Math.PI * 2, rr = 2.2 + rng() * 5.2;
+            this._addBuilding('house_ruin',
+              rg.u + cu + Math.cos(a) * rr, rg.v + cv + Math.sin(a) * rr * 0.8,
+              rng() * Math.PI, rng, { scale: 0.52, zone: 'city', clearing: 5 });
+          }
+          this.buildingLots.push({
+            u: rg.u + cu, v: rg.v + cv,
+            x: (rg.u + cu + rg.v + cv) / 2,
+            y: (rg.u + cu - rg.v - cv) / 2,
+            kind: 'city'
           });
           continue;
         }
@@ -803,9 +846,9 @@ class WorldGen {
       this._addBuilding('house_ruin', 42.5 + i * 4.4, 6.6,
         -ROT45 + (rng() - 0.5) * 0.25, rng, { scale: 0.82, zone: 'city', clearing: 3 });
     }
-    // 西林公路旁的沿路厂店（城区与小镇之间的过路经济）
-    this._addBuilding('warehouse', 44, -38, -ROT45 + 0.06, rng, { scale: 0.86, zone: 'wild' });
-    this._addBuilding('garage', 47.5, -45, ROT45 - 0.08, rng, { scale: 0.84, zone: 'wild' });
+    // 城门外的沿路厂店（中央大道两侧的过路经济）
+    this._addBuilding('warehouse', 58, -8, -ROT45 + 0.06, rng, { scale: 0.86, zone: 'wild' });
+    this._addBuilding('garage', 62, 8, ROT45 - 0.08, rng, { scale: 0.84, zone: 'wild' });
   }
 
   // ---------- 望沙镇：一条主街 + 后排住宅 ----------
@@ -830,6 +873,17 @@ class WorldGen {
       this._addBuilding('house_ruin', rg.u + du, rg.v - 13.2, -ROT45 + (rng() - 0.5) * 0.3, rng,
         { scale: 0.86, zone: 'town', clearing: 3.5 });
     }
+    // 第三进：后院巷道里的小院与柴房，屋顶朝内，形成连续的街屋肌理
+    for (const du of [-19, -6.5, 6.5, 19]) {
+      this._addBuilding(du % 2 ? 'garage' : 'house_ruin', rg.u + du, rg.v + 18.6, ROT45 + (rng() - 0.5) * 0.4, rng,
+        { scale: 0.78, zone: 'town', clearing: 3 });
+      this._addBuilding('house_ruin', rg.u + du, rg.v - 18.6, -ROT45 + (rng() - 0.5) * 0.4, rng,
+        { scale: 0.78, zone: 'town', clearing: 3 });
+    }
+    // 街口两端再补两间铺面，主街不再是一眼看到头
+    this._addBuilding('shop', rg.u - 23, rg.v + 7.5, ROT45, rng, { scale: 0.86, zone: 'town' });
+    this._addBuilding('diner', rg.u + 23, rg.v - 7.5, -ROT45, rng, { scale: 0.86, zone: 'town' });
+    this._addBuilding('garage', rg.u + 23, rg.v + 7.5, ROT45, rng, { scale: 0.8, zone: 'town' });
     // 镇外零散农舍：密度自然衰减
     this._addBuilding('house_ruin', rg.u - 21, rg.v + 17, 0.9, rng, { scale: 0.84, zone: 'town', clearing: 3 });
     this._addBuilding('house_ruin', rg.u + 21, rg.v - 18, 0.6, rng, { scale: 0.84, zone: 'town', clearing: 3 });
@@ -845,18 +899,20 @@ class WorldGen {
     const rg = REGIONS[4];
     const rng = mulberry32(0x9E5A11);
     const farms = [
-      { u: -10, v: -9, rot: 0.95 },
-      { u: 10, v: 8, rot: 0.55 },
-      { u: -9, v: 11, rot: 1.15 },
-      { u: 15, v: -11, rot: 0.8 },
-      { u: -16, v: -4, rot: 1.0 }
+      { u: -7, v: -6, rot: 0.95 },
+      { u: 7.5, v: 5.5, rot: 0.55 },
+      { u: -6.5, v: 8, rot: 1.15 },
+      { u: 9, v: -7, rot: 0.8 },
+      { u: -10, v: -3, rot: 1.0 },
+      { u: 3.5, v: 12.5, rot: 0.7 },
+      { u: -13, v: 9.5, rot: 1.05 }
     ];
     for (const f of farms) {
       this._addBuilding('house_ruin', rg.u + f.u, rg.v + f.v, f.rot, rng,
         { scale: 0.9, zone: 'village', clearing: 4.5 });
-      this._addBuilding('garage', rg.u + f.u + 8, rg.v + f.v - 2, f.rot + 0.15, rng,
+      this._addBuilding('garage', rg.u + f.u + 5.2, rg.v + f.v - 1.4, f.rot + 0.15, rng,
         { scale: 0.85, zone: 'village' });
-      this._addBuilding('tractor', rg.u + f.u - 7, rg.v + f.v + 3, f.rot - 0.2, rng,
+      this._addBuilding('tractor', rg.u + f.u - 4.6, rg.v + f.v + 2.2, f.rot - 0.2, rng,
         { scale: 0.9, zone: 'village' });
     }
     // 村口的大谷仓与粮囤
@@ -869,6 +925,10 @@ class WorldGen {
     // 村道旁的零散住户
     this._addBuilding('house_ruin', rg.u + 17, rg.v + 16, 0.85, rng, { scale: 0.82, zone: 'village', clearing: 3 });
     this._addBuilding('house_ruin', rg.u - 18, rg.v - 14, 1.1, rng, { scale: 0.82, zone: 'village', clearing: 3 });
+    // 谷仓院：柴房、农机棚与散放的拖拉机，把村口补成一处完整院落
+    this._addBuilding('garage', rg.u - 9, rg.v - 14, 1.2, rng, { scale: 0.8, zone: 'village' });
+    this._addBuilding('house_ruin', rg.u + 13, rg.v - 2, 0.5, rng, { scale: 0.82, zone: 'village', clearing: 3.5 });
+    this._addBuilding('tractor', rg.u - 15, rg.v - 8, 0.8, rng, { scale: 0.9, zone: 'village' });
   }
 
   // ---------- 枯木森林：护林站与地堡 ----------
@@ -888,13 +948,13 @@ class WorldGen {
   _buildLakeShore() {
     const rg = REGIONS[0];
     const rng = mulberry32(0xA4CE0);
-    this._addBuilding('dam_gate', rg.u - 4, rg.v - 34, ROT45 + 0.05, rng, { scale: 1, zone: 'lake', clearing: 5 });
+    this._addBuilding('dam_gate', rg.u - 4, rg.v - 30, ROT45 + 0.05, rng, { scale: 1, zone: 'lake', clearing: 5 });
     this._addBuilding('water_tower', rg.u - 22, rg.v - 30, ROT45 + 0.2, rng, { scale: 1, zone: 'lake', clearing: 5 });
-    this._addBuilding('house_ruin', rg.u - 30, rg.v - 22, 1.1, rng, { scale: 0.95, zone: 'lake', clearing: 4 });
-    this._addBuilding('house_ruin', rg.u - 14, rg.v - 38, 0.8, rng, { scale: 0.95, zone: 'lake', clearing: 4 });
-    this._addBuilding('wind_pump', rg.u + 18, rg.v - 40, ROT45, rng, { scale: 1, zone: 'lake', clearing: 4 });
+    this._addBuilding('house_ruin', rg.u - 28, rg.v - 22, 1.1, rng, { scale: 0.95, zone: 'lake', clearing: 4 });
+    this._addBuilding('house_ruin', rg.u - 14, rg.v - 30, 0.8, rng, { scale: 0.95, zone: 'lake', clearing: 4 });
+    this._addBuilding('wind_pump', rg.u + 18, rg.v - 30, ROT45, rng, { scale: 1, zone: 'lake', clearing: 4 });
     this._addBuilding('rest_stop', rg.u + 20, rg.v - 26, ROT45 + 0.1, rng, { scale: 0.95, zone: 'lake', clearing: 5 });
-    this._addBuilding('supply_truck', rg.u + 32, rg.v, ROT45 + 0.3, rng, { scale: 1, zone: 'lake' });
+    this._addBuilding('supply_truck', rg.u + 29, rg.v, ROT45 + 0.3, rng, { scale: 1, zone: 'lake' });
   }
 
   // ---------- 铁锈工业区：厂区行列式布局 ----------
@@ -952,23 +1012,48 @@ class WorldGen {
     this._addBuilding('warehouse', 100, -92, ROT45, rng, { scale: 0.95, zone: 'roadside', clearing: 4 });
   }
 
-  // ---------- 荒野零散残骸 ----------
-  _scatterWildBuildings() {
+  // ---------- 荒野小村：几户人家围着水井 / 晒场聚成院落群 ----------
+  //  不再随机撒孤屋：每个聚落由正屋 + 偏房 + 车棚 + 仓棚组成，
+  //  彼此相距 4~7 单位，中间留出晒场，外围才是空旷荒野，形成疏密对比。
+  _buildHamlets() {
     const rng = mulberry32(0xB1D5);
-    const pool = ['warehouse', 'garage', 'diner', 'stack', 'shop', 'house_ruin', 'tractor', 'rest_stop'];
-    let placed = 0, tries = 0;
-    const want = Math.round(2.4 * this.scale);
-    while (placed < want && tries < want * 60) {
-      tries++;
-      const x = (rng() - 0.5) * (this.width - 30);
-      const y = (rng() - 0.5) * (this.height - 30);
-      if (x + y < 2) continue;
-      if (this.inCamp(x, y, -4)) continue;
-      if (regionAt(x, y)) continue;
-      if (distToRoadUV(x + y, x - y).d < 12) continue;
-      const type = this._pick(rng, pool);
-      const rot = ROT45 + (rng() - 0.5) * 0.9;
-      if (this._addBuilding(type, x + y, x - y, rot, rng, { scale: 0.9, zone: 'wild' })) placed++;
+    const hamlets = [
+      // 沙岭村：荒原支路以南的两进院落，靠一口老井取水
+      {
+        u: -64, v: -20, rot: 0.62,
+        plan: [
+          ['house_ruin', -5.0, -4.0, 0.9], ['house_ruin', 4.6, -3.4, 0.55],
+          ['house_ruin', -3.4, 5.2, 1.02], ['garage', 6.8, 5.4, 0.68],
+          ['water_tower', 0.4, 9.6, ROT45], ['tractor', -8.6, 2.2, 0.4],
+          ['garage', -9.2, -7.6, 1.3], ['house_ruin', 8.4, -8.2, 0.8]
+        ]
+      },
+      // 湖南农庄：环湖路南侧的独门独院，正屋 + 仓棚 + 风泵
+      {
+        u: 40, v: 70, rot: 0.48,
+        plan: [
+          ['house_ruin', -4.2, -3.6, 0.72], ['house_ruin', 5.0, -2.8, 0.95],
+          ['garage', 4.4, 6.0, 0.6], ['warehouse', -6.4, 5.4, 0.8],
+          ['wind_pump', 0.2, 10.2, ROT45], ['tractor', 8.2, 2.0, 0.35],
+          ['house_ruin', -9.4, -8.0, 1.15], ['garage', 9.6, -6.8, 0.5]
+        ]
+      },
+      // 东湖渔舍：湖东环线旁的矮屋与船棚
+      {
+        u: 8, v: 140, rot: 0.8,
+        plan: [
+          ['house_ruin', -4.0, -3.0, 1.05], ['house_ruin', 4.4, -2.4, 0.62],
+          ['garage', 2.6, 5.6, 0.9], ['rest_stop', -6.6, 5.0, 0.7],
+          ['garage', 8.8, -6.4, 1.1], ['wind_pump', -8.6, 8.4, ROT45],
+          ['house_ruin', 1.0, -9.4, 0.75]
+        ]
+      }
+    ];
+    for (const h of hamlets) {
+      for (const [type, du, dv, rot] of h.plan) {
+        this._addBuilding(type, h.u + du, h.v + dv, rot, rng,
+          { scale: 0.84, zone: 'wild', clearing: 4 });
+      }
     }
   }
 
@@ -1015,7 +1100,8 @@ class WorldGen {
       const u = x + y, v = x - y;
       if (distToRoadUV(u, v).d < 3.2) return false;
       const tl = this.getTileAt(x, y);
-      if (!tl || tl.type === 'water' || tl.type === 'mud' || tl.type === 'asphalt' || tl.type === 'concrete') return false;
+      if (!tl || tl.type === 'water' || tl.type === 'mud' || tl.type === 'sea' ||
+        tl.type === 'asphalt' || tl.type === 'concrete') return false;
       for (const b of this.buildings) {
         if (Math.abs(b.x - x) < b.size * 0.7 + 0.7 && Math.abs(b.y - y) < b.size * 0.7 + 0.7) return false;
       }
@@ -1050,7 +1136,7 @@ class WorldGen {
         const p = randomPointInRegion(rg);
         if (Math.random() < 0.55) continue;
         const tl = this.getTileAt(p.x, p.y);
-        if (!tl || tl.type === 'water') continue;
+        if (!tl || tl.type === 'water' || tl.type === 'sea') continue;
         addTree(p.x, p.y, Math.random() < 0.6 ? 'birch' : 'deadPine', 0.75 + Math.random() * 0.5);
       }
     }
@@ -1093,7 +1179,7 @@ class WorldGen {
     const cy = this.shelter ? this.shelter.y : 0;
     const U0 = -5.0;        // 后墙（紧贴山脚）
     const U1 = 39.0;        // 前墙（大门所在）
-    const V = 11.0;         // 横向半径（放大后的方形营地）
+    const V = 22.0;         // 横向半径：44 × 44 的正方形营地，向左右各扩 11 格
     const gateV = 0;        // 大门在正前方中央
     const gateHalf = 3.0;
 
@@ -1112,12 +1198,30 @@ class WorldGen {
       const a = W2(u1, v1), b = W2(u2, v2);
       segs.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y });
     };
+    // 军事区独立内院：右翼单独围一圈墙，东外墙开侧门（车辆出入口），
+    // 靠生活区一侧留一个内院门洞，方便从营内进院。
+    const innerU = 5.5;            // 内院后墙
+    const innerV = 11.0;           // 内院临生活区的隔断（与军事区色带对齐）
+    const sideGateU = 17.4, sideGateHalf = 2.2;   // 东外墙侧门
+    const doorU = 17.4, doorHalf = 1.6;           // 内院门洞
+
     addSeg(U0, -V, U0, V);                     // 后墙（山脚）
     addSeg(U0, -V, U1, -V);                    // 左墙
-    addSeg(U0, V, U1, V);                      // 右墙
+    addSeg(U0, V, sideGateU - sideGateHalf, V); // 右墙（侧门以北）
+    addSeg(sideGateU + sideGateHalf, V, U1, V); // 右墙（侧门以南）
     addSeg(U1, -V, U1, gateV - gateHalf);      // 前墙左段
     addSeg(U1, gateV + gateHalf, U1, V);       // 前墙右段
+    addSeg(innerU, innerV, innerU, V);         // 内院后墙
+    addSeg(innerU, innerV, doorU - doorHalf, innerV);  // 隔断（门洞以北）
+    addSeg(doorU + doorHalf, innerV, U1, innerV);      // 隔断（门洞以南）
     this.fence = segs;
+
+    this.camp.inner = {
+      u0: innerU, u1: U1, v0: innerV, v1: V,
+      gateU: sideGateU, gateHalf: sideGateHalf,
+      doorU: doorU, doorHalf: doorHalf,
+      sideGate: W2(sideGateU, V), door: W2(doorU, innerV)
+    };
 
     // 拆分成立柱 + 横杆，供深度排序分件绘制
     this.fencePosts = [];
@@ -1131,7 +1235,10 @@ class WorldGen {
         this.fencePosts.push({ a, b, sort: (a.x + a.y + b.x + b.y) * 50 });
       }
     }
-    this.gatePosts = [W2(U1, gateV + gateHalf), W2(U1, gateV - gateHalf)];
+    this.gatePosts = [
+      W2(U1, gateV + gateHalf), W2(U1, gateV - gateHalf),
+      W2(sideGateU - sideGateHalf, V), W2(sideGateU + sideGateHalf, V)
+    ];
     // 自动门：两扇推拉门叶，沿前墙滑向两侧门柱
     this.camp.gateA = W2(U1, gateV - gateHalf);
     this.camp.gateB = W2(U1, gateV + gateHalf);
@@ -1142,22 +1249,31 @@ class WorldGen {
     this.gateLatch = false;   // 长时间停在门口后强制关门，离开门口区域才解除
     this.gateOpenT = 0;       // 本次连续开门时长（用于强制自动关闭）
 
-    // ---- 固定建筑槽位（功能分区，由后向前五排）----
-    // 后区（u=10）：工坊 / 仓库    生活区（u=17）：宿舍 / 厨房
-    // 后勤区（u=24）：菜园 / 医疗站  生产区（u=31）：水塔 / 炼油厂
-    // 前哨（u≈36.4）：左右哨塔夹住大门
+    // ---- 固定建筑槽位：正方形营地分三大功能区 ----
+    //   工业区（左翼 v -16）：工坊 / 仓库 / 炼油厂 / 机修棚
+    //   生活区（中轴 |v| 6.4）：宿舍 / 厨房 / 菜园 / 医疗站 / 水塔
+    //   军事区（右翼 v 16）：军械库 / 兵营 / 瞭望塔
+    //   前哨：左右哨塔夹住大门
     // module 为空表示常驻建筑；否则跟随避难所模块的建造状态显示
     const plan = [
-      { id: 'workshop',  kind: 'workshop',  u: 10.0, v: -7.6, module: 'workshop' },
-      { id: 'storage',   kind: 'storage',   u: 10.0, v: 7.6,  module: 'storage' },
-      { id: 'dorm',      kind: 'dorm',      u: 17.0, v: -8.2, module: null },
-      { id: 'kitchen',   kind: 'kitchen',   u: 17.0, v: 8.2,  module: null },
-      { id: 'garden',    kind: 'garden',    u: 24.0, v: -8.2, module: 'garden' },
-      { id: 'infirmary', kind: 'infirmary', u: 24.0, v: 8.2,  module: 'infirmary' },
-      { id: 'water',     kind: 'water',     u: 31.0, v: -8.0, module: null },
-      { id: 'refinery',  kind: 'refinery',  u: 31.0, v: 8.0,  module: 'refining' },
-      { id: 'guardL',    kind: 'guard',     u: 36.4, v: -8.6, module: null },
-      { id: 'guardR',    kind: 'guard',     u: 36.4, v: 8.6,  module: null }
+      // 工业区（左翼）
+      { id: 'workshop',   kind: 'workshop', u: 9.0,  v: -16.0, module: 'workshop' },
+      { id: 'storage',    kind: 'storage',  u: 16.0, v: -16.0, module: 'storage' },
+      { id: 'refinery',   kind: 'refinery', u: 23.0, v: -16.0, module: 'refining' },
+      { id: 'garage',     kind: 'workshop', u: 30.0, v: -16.0, module: null },
+      // 生活区（中轴）
+      { id: 'dorm',       kind: 'dorm',     u: 9.0,  v: -6.4, module: null },
+      { id: 'kitchen',    kind: 'kitchen',  u: 9.0,  v: 6.4,  module: null },
+      { id: 'garden',     kind: 'garden',   u: 17.0, v: -6.4, module: 'garden' },
+      { id: 'infirmary',  kind: 'infirmary', u: 17.0, v: 6.4, module: 'infirmary' },
+      { id: 'water',      kind: 'water',    u: 25.0, v: 6.4,  module: null },
+      // 军事区（右翼）
+      { id: 'armory',     kind: 'storage',  u: 9.0,  v: 16.0, module: null },
+      { id: 'barracks',   kind: 'dorm',     u: 17.0, v: 16.0, module: null },
+      { id: 'watchtower', kind: 'guard',    u: 25.0, v: 16.0, module: null },
+      // 前哨
+      { id: 'guardL',     kind: 'guard',    u: 36.4, v: -5.2, module: null },
+      { id: 'guardR',     kind: 'guard',    u: 36.4, v: 5.2,  module: null }
     ];
     // 玩家在“布局编辑器”里保存过的位置优先（没存过的沿用默认槽位）
     const savedLayout = loadLayoutMap();

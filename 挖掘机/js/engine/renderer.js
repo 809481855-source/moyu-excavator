@@ -73,9 +73,9 @@ const PALETTE = {
 // ============================================================
 const SKY_KEYS = [
   { t: 0.00, top: '#F6C79A', mid: '#F0A87C', low: '#DB8F66', amb: [52, 32, 58],  ambA: 0.20, sun: '#FFDCA6', sunA: 0.80, dust: 0.30, night: 0.10 },
-  { t: 0.10, top: '#C6DDE8', mid: '#DCE9EE', low: '#F2E4C8', amb: [255, 242, 214], ambA: 0.04, sun: '#FFF7E2', sunA: 0.50, dust: 0.22, night: 0.00 },
-  { t: 0.40, top: '#AFD0E2', mid: '#D2E3EA', low: '#EBDFC4', amb: [255, 248, 228], ambA: 0.02, sun: '#FFFFFF', sunA: 0.42, dust: 0.24, night: 0.00 },
-  { t: 0.56, top: '#E7A672', mid: '#EFB079', low: '#D98A5C', amb: [255, 158, 96],  ambA: 0.14, sun: '#FFCB8E', sunA: 0.75, dust: 0.30, night: 0.06 },
+  { t: 0.10, top: '#A8D8F0', mid: '#D3ECF7', low: '#EDF3E6', amb: [246, 250, 246], ambA: 0.03, sun: '#FFF9E8', sunA: 0.50, dust: 0.12, night: 0.00 },
+  { t: 0.40, top: '#7FC4EA', mid: '#B7DFF2', low: '#E2F0EC', amb: [252, 253, 246], ambA: 0.015, sun: '#FFFFFF', sunA: 0.38, dust: 0.09, night: 0.00 },
+  { t: 0.56, top: '#9BCFE9', mid: '#CFE6F1', low: '#F2E6C8', amb: [255, 232, 198], ambA: 0.08, sun: '#FFE7B8', sunA: 0.62, dust: 0.13, night: 0.02 },
   { t: 0.68, top: '#5A446F', mid: '#9C6072', low: '#DE8A62', amb: [126, 68, 94],  ambA: 0.28, sun: '#FF9C6C', sunA: 0.55, dust: 0.22, night: 0.45 },
   { t: 0.78, top: '#16203A', mid: '#202C4A', low: '#3A4460', amb: [26, 36, 78],   ambA: 0.48, sun: '#D8E4FF', sunA: 0.30, dust: 0.14, night: 0.92 },
   { t: 0.94, top: '#111B33', mid: '#1B2745', low: '#33405E', amb: [22, 30, 66],   ambA: 0.50, sun: '#D8E4FF', sunA: 0.26, dust: 0.12, night: 1.00 },
@@ -567,7 +567,7 @@ class IsometricRenderer {
       for (const k of keys) {
         if (n <= 150) break;
         if (k === key) continue;
-        if (k.indexOf('def|') === 0 || k.indexOf('wprop|') === 0) {
+        if (k.indexOf('def|') === 0 || k.indexOf('wprop|') === 0 || k.indexOf('bld|') === 0) {
           delete this._sprites[k];
           n--;
         }
@@ -880,52 +880,74 @@ class IsometricRenderer {
   }
 
   // ==========================================================
-  // 双坡屋顶（屋脊沿 X 轴）
-  // opt: { overhang, thickness, corrugation, ridge }
+  // 双坡屋顶（屋脊沿局部 X 轴）
+  // opt: { overhang, thickness, corrugation, ridge, angle }
+  // angle：绕屋顶中心整体旋转（建筑朝向），屋脊/坡面/檐口一起转
   // ==========================================================
   roofGable(wx, wy, wz, sx, sy, rise, color, opt = {}) {
     const ctx = this.ctx;
+    const ang = opt.angle || 0;
+    const ca = Math.cos(ang), sa = Math.sin(ang);
     const ox = opt.overhang == null ? 0.16 : opt.overhang;
     const hx = sx / 2 + ox;
     const hy = sy / 2 + ox;
     const th = opt.thickness == null ? 0.1 : opt.thickness;
-    const P = (dx, dy, dz) => this.worldToScreen(wx + dx, wy + dy, wz + dz);
-
-    const eL = P(-hx, hy, 0), eR = P(hx, hy, 0);
-    const rL = P(-hx, 0, rise), rR = P(hx, 0, rise);
-    const gFL = P(hx, -hy, 0);
-    const gApex = P(hx, 0, rise);
+    // 局部坐标 (u,v) 先绕中心旋转再投影，和墙体保持同一朝向
+    const P = (u, v, dz) => this.worldToScreen(
+      wx + u * ca - v * sa, wy + u * sa + v * ca, wz + (dz || 0));
 
     const roofC = color;
     const oc = this.shade(roofC, 0.5);
+    // 近侧坡面 / 山墙（近侧细节：檐口、落水管、投影都挂在这两侧）
+    const visV = ca - sa > 0 ? 1 : -1;
+    const visU = ca + sa > 0 ? 1 : -1;
 
-    // 山墙三角（+X 端）
-    this.poly([gFL, eR, gApex], this.shade(roofC, 0.7), { stroke: oc, lineWidth: this.outlineWidth });
+    const eL = P(-hx, visV * hy, 0), eR = P(hx, visV * hy, 0);
+    const rL = P(-hx, 0, rise), rR = P(hx, 0, rise);
 
-    // 主坡面（+Y 朝向相机）
-    const g = ctx.createLinearGradient(0, eL.y, 0, rL.y);
-    g.addColorStop(0, this.shade(roofC, 1.16));
-    g.addColorStop(1, this.shade(roofC, 0.86));
-    this.poly([eL, eR, rR, rL], g, { stroke: oc, lineWidth: this.outlineWidth });
-
-    // 波纹
-    if (opt.corrugation !== false) {
-      const n = opt.corrugationCount || 7;
-      ctx.save();
-      ctx.strokeStyle = this.rgba(this.shade(roofC, 0.58), 0.55);
-      ctx.lineWidth = 1;
-      for (let i = 1; i < n; i++) {
-        const t = i / n;
-        const yy = hy * (1 - t);
-        const zz = rise * t;
-        const a = P(-hx, yy, zz), b = P(hx, yy, zz);
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    // 四个屋面（两坡 + 两山墙）按远近从后往前画；
+    // 建筑转到斜角时两侧坡面会同时露出，只画一侧会缺一块屋顶
+    const faces = [
+      { gable: false, v: 1, d: hy * (ca - sa) },
+      { gable: false, v: -1, d: -hy * (ca - sa) },
+      { gable: true, u: 1, d: hx * (ca + sa) },
+      { gable: true, u: -1, d: -hx * (ca + sa) }
+    ];
+    faces.sort((a, b) => a.d - b.d);
+    for (const f of faces) {
+      if (f.gable) {
+        const u = f.u * hx;
+        this.poly(u > 0
+          ? [P(u, -hy, 0), P(u, hy, 0), P(u, 0, rise)]
+          : [P(u, hy, 0), P(u, -hy, 0), P(u, 0, rise)],
+          this.shade(roofC, 0.7), { stroke: oc, lineWidth: this.outlineWidth });
+        continue;
       }
-      ctx.restore();
+      const p0 = P(-hx, f.v * hy, 0), p1 = P(hx, f.v * hy, 0);
+      const g = ctx.createLinearGradient(0, p0.y, 0, rL.y);
+      g.addColorStop(0, this.shade(roofC, 1.16));
+      g.addColorStop(1, this.shade(roofC, 0.86));
+      this.poly([p0, p1, rR, rL], g, { stroke: oc, lineWidth: this.outlineWidth });
+
+      // 波纹
+      if (opt.corrugation !== false) {
+        const n = opt.corrugationCount || 7;
+        ctx.save();
+        ctx.strokeStyle = this.rgba(this.shade(roofC, 0.58), 0.55);
+        ctx.lineWidth = 1;
+        for (let i = 1; i < n; i++) {
+          const t = i / n;
+          const vv = f.v * hy * (1 - t);
+          const zz = rise * t;
+          const a = P(-hx, vv, zz), b = P(hx, vv, zz);
+          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
 
-    // 檐口厚度
-    const f1 = P(-hx, hy, -th), f2 = P(hx, hy, -th);
+    // 近侧檐口厚度
+    const f1 = P(-hx, visV * hy, -th), f2 = P(hx, visV * hy, -th);
     this.poly([eL, eR, f2, f1], this.shade(roofC, 0.62), { stroke: oc, lineWidth: this.outlineWidth });
 
     // 檐沟 + 两侧落水管
@@ -937,25 +959,27 @@ class IsometricRenderer {
     ctx.stroke();
     ctx.strokeStyle = 'rgba(88,78,64,0.5)';
     ctx.lineWidth = 1.8;
-    const gA = P(-hx + 0.1, hy - 0.04, -th), gB = P(-hx + 0.1, hy - 0.04, -1.05);
-    const gC = P(hx - 0.1, hy - 0.04, -th), gD = P(hx - 0.1, hy - 0.04, -0.9);
+    const ey = visV * (hy - 0.04);
+    const gA = P(-hx + 0.1, ey, -th), gB = P(-hx + 0.1, ey, -1.05);
+    const gC = P(hx - 0.1, ey, -th), gD = P(hx - 0.1, ey, -0.9);
     ctx.beginPath();
     ctx.moveTo(gA.x, gA.y); ctx.lineTo(gB.x, gB.y);
     ctx.moveTo(gC.x, gC.y); ctx.lineTo(gD.x, gD.y);
     ctx.stroke();
 
-    // 檐口在墙上的投影
-    const sh = Math.min(0.5, (opt.overhang == null ? 0.16 : opt.overhang) * 2.6);
-    const wY1 = P(-sx / 2, sy / 2, -sh), wY2 = P(sx / 2, sy / 2, -sh);
-    const wX1 = P(sx / 2, sy / 2, -sh), wX2 = P(sx / 2, -sy / 2, -sh);
+    // 檐口在墙上的投影（只落在朝向相机的两面墙上）
+    const sh = Math.min(0.5, ox * 2.6);
+    const wV = visV * sy / 2, wU = visU * sx / 2;
+    const wY1 = P(-sx / 2, wV, -sh), wY2 = P(sx / 2, wV, -sh);
+    const wX1 = P(wU, sy / 2, -sh), wX2 = P(wU, -sy / 2, -sh);
     const gy = ctx.createLinearGradient(0, eL.y, 0, wY1.y);
     gy.addColorStop(0, 'rgba(40,24,10,0.28)');
     gy.addColorStop(1, 'rgba(40,24,10,0)');
-    this.poly([P(-sx / 2, sy / 2, 0), P(sx / 2, sy / 2, 0), wY2, wY1], gy);
+    this.poly([P(-sx / 2, wV, 0), P(sx / 2, wV, 0), wY2, wY1], gy);
     const gx = ctx.createLinearGradient(0, eR.y, 0, wX1.y);
     gx.addColorStop(0, 'rgba(40,24,10,0.22)');
     gx.addColorStop(1, 'rgba(40,24,10,0)');
-    this.poly([P(sx / 2, sy / 2, 0), P(sx / 2, -sy / 2, 0), wX2, wX1], gx);
+    this.poly([P(wU, sy / 2, 0), P(wU, -sy / 2, 0), wX2, wX1], gx);
 
     // 屋脊盖
     ctx.strokeStyle = this.shade(roofC, 1.22);
@@ -973,36 +997,88 @@ class IsometricRenderer {
   }
 
   // ==========================================================
-  // 四坡屋顶
+  // 四坡屋顶（opt.angle 可随建筑朝向整体旋转）
   // ==========================================================
   roofPyramid(wx, wy, wz, sx, sy, rise, color, opt = {}) {
+    const ctx = this.ctx;
+    const ang = opt.angle || 0;
+    const ca = Math.cos(ang), sa = Math.sin(ang);
     const ox = opt.overhang == null ? 0.14 : opt.overhang;
     const hx = sx / 2 + ox, hy = sy / 2 + ox;
-    const P = (dx, dy, dz) => this.worldToScreen(wx + dx, wy + dy, wz + dz);
+    const P = (u, v, dz) => this.worldToScreen(
+      wx + u * ca - v * sa, wy + u * sa + v * ca, wz + (dz || 0));
     const apex = P(0, 0, rise);
-    const cFM = P(-hx, hy, 0), cMM = P(hx, hy, 0);
-    const cFM2 = P(hx, -hy, 0), cMM2 = P(-hx, -hy, 0);
     const oc = this.shade(color, 0.5);
 
-    // +Y 面
-    this.poly([cFM, cMM, apex], this.shade(color, 1.08), { stroke: oc, lineWidth: this.outlineWidth });
-    // +X 面
-    this.poly([cMM, cFM2, apex], this.shade(color, 0.88), { stroke: oc, lineWidth: this.outlineWidth });
+    // 四个坡面按远近从后往前画（凸体，背面会被近面盖住，斜角时不会缺口）
+    const faces = [
+      { n: [0, 1], e: [[-hx, hy], [hx, hy]], k: 1.08 },
+      { n: [1, 0], e: [[hx, hy], [hx, -hy]], k: 0.88 },
+      { n: [0, -1], e: [[hx, -hy], [-hx, -hy]], k: 1.02 },
+      { n: [-1, 0], e: [[-hx, -hy], [-hx, hy]], k: 0.8 }
+    ];
+    for (const f of faces) {
+      f.ny = f.n[0] * sa + f.n[1] * ca;
+      f.d = ((f.e[0][0] + f.e[1][0]) / 2) * (ca + sa)
+        + ((f.e[0][1] + f.e[1][1]) / 2) * (ca - sa);
+    }
+    const order = faces.slice().sort((a, b) => a.d - b.d);
+    for (const f of order) {
+      const p0 = P(f.e[0][0], f.e[0][1], 0), p1 = P(f.e[1][0], f.e[1][1], 0);
+      this.poly([p0, p1, apex], this.shade(color, f.k),
+        { stroke: oc, lineWidth: this.outlineWidth });
+    }
 
-    // 棱线高光
-    this.wline(wx, wy, wz, [0, 0, rise], [hx, hy, 0], this.rgba(this.lighten(color, 0.4), 0.5), 1.2);
-    // 檐口
-    this.poly([cFM, cMM, P(hx, hy, -0.08), P(-hx, hy, -0.08)], this.shade(color, 0.7),
-      { stroke: oc, lineWidth: this.outlineWidth });
+    // 檐口（画在最靠近相机的一条檐边上）
+    const byNy = faces.slice().sort((a, b) => b.ny - a.ny);
+    const front = byNy[0];
+    this.poly([P(front.e[0][0], front.e[0][1], 0), P(front.e[1][0], front.e[1][1], 0),
+      P(front.e[1][0], front.e[1][1], -0.08), P(front.e[0][0], front.e[0][1], -0.08)],
+      this.shade(color, 0.7), { stroke: oc, lineWidth: this.outlineWidth });
+
+    // 棱线高光（两个最朝向相机坡面的公共檐角 → 顶点）
+    let cu = null, cv = null;
+    for (const a of byNy[0].e) {
+      if (byNy[1].e.some(b => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6)) {
+        cu = a[0]; cv = a[1]; break;
+      }
+    }
+    if (cu != null) {
+      const cp = P(cu, cv, 0);
+      ctx.strokeStyle = this.rgba(this.lighten(color, 0.4), 0.5);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(apex.x, apex.y);
+      ctx.lineTo(cp.x, cp.y);
+      ctx.stroke();
+    }
   }
 
   // ==========================================================
-  // 平顶 + 女儿墙
+  // 平顶 + 女儿墙（opt.angle 可随建筑朝向整体旋转）
   // ==========================================================
   roofFlat(wx, wy, wz, sx, sy, color, opt = {}) {
     const th = opt.thickness == null ? 0.16 : opt.thickness;
     const pw = opt.parapet == null ? 0.1 : opt.parapet;   // 女儿墙宽
     const ph = opt.parapetHeight == null ? 0.3 : opt.parapetHeight;
+    const ang = opt.angle || 0;
+    if (ang) {
+      // 旋转平顶：用 obox 画屋面板与四边女儿墙，朝向/遮挡与墙体一致
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const oc = this.shade(color, 0.5);
+      const put = (u, v) => ({ x: wx + u * ca - v * sa, y: wy + u * sa + v * ca });
+      this.obox(wx, wy, wz, sx, sy, th, ang, color, { outline: oc });
+      if (ph > 0) {
+        const pV = put(0, sy / 2 - pw / 2), nV = put(0, -sy / 2 + pw / 2);
+        const pU = put(sx / 2 - pw / 2, 0), nU = put(-sx / 2 + pw / 2, 0);
+        // 先画远端女儿墙，再画近端，避免遮挡顺序错误
+        this.obox(nV.x, nV.y, wz + th, sx, pw, ph, ang, this.shade(color, 0.9), { outline: oc });
+        this.obox(nU.x, nU.y, wz + th, pw, sy, ph, ang, this.shade(color, 0.94), { outline: oc });
+        this.obox(pV.x, pV.y, wz + th, sx, pw, ph, ang, this.shade(color, 1.08), { outline: oc });
+        this.obox(pU.x, pU.y, wz + th, pw, sy, ph, ang, this.shade(color, 0.96), { outline: oc });
+      }
+      return;
+    }
     this.box(wx, wy, wz, sx, sy, th, color, { outline: this.shade(color, 0.5) });
     if (ph > 0) {
       // 前(y+)与右(x+)两侧女儿墙
@@ -1643,10 +1719,13 @@ class IsometricRenderer {
     ctx.restore();
   }
 
-  // 条纹雨棚
-  awning(wx, wy, wz, sx, depth, colorA, colorB) {
+  // 条纹雨棚（opt.angle 可随建筑朝向整体旋转，保证棚面始终贴着墙面）
+  awning(wx, wy, wz, sx, depth, colorA, colorB, opt = {}) {
     const stripes = 8;
-    const P = (dx, dy, dz) => this.worldToScreen(wx + dx, wy + dy, wz + dz);
+    const ang = opt.angle || 0;
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const P = (dx, dy, dz) => this.worldToScreen(
+      wx + dx * ca - dy * sa, wy + dx * sa + dy * ca, wz + dz);
     for (let i = 0; i < stripes; i++) {
       const x0 = -sx / 2 + sx * (i / stripes);
       const x1 = -sx / 2 + sx * ((i + 1) / stripes);

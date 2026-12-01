@@ -240,21 +240,77 @@ const REGIONS = [
   }
 ];
 
+// ============================================================
+// 岛屿布局：营地放在海岛正中央，各分区环绕营地均匀分布
+// （分区内部的建筑排布整体平移，保持原有街区肌理）
+// ============================================================
+const LAYOUT_CENTERS = {
+  city:       { x: 60.5,  y: 28.5 },   // 东南：旧城区（主城）
+  industrial: { x: 78.5,  y: -9.5 },   // 东：铁锈工业区
+  lake:       { x: 38.5,  y: -51.5 },  // 东北：月牙湖
+  wreck:      { x: -46.5, y: -46.5 },  // 北：坠机荒原
+  military:   { x: -51.5, y: -21.5 },  // 西北：军事禁区
+  forest:     { x: -52.0, y: 52.0 },   // 西：枯木森林
+  town:       { x: -26.5, y: 73.5 },   // 西南：望沙镇
+  village:    { x: 70.0,  y: 70.0 }    // 南：青禾村
+};
+
+for (const rg of REGIONS) {
+  const L = LAYOUT_CENTERS[rg.id];
+  if (!L) continue;
+  const nu = L.x + L.y, nv = L.x - L.y;
+  const du = nu - rg.u, dv = nv - rg.v;
+  rg.u = nu;
+  rg.v = nv;
+  for (const b of (rg.buildings || [])) {
+    b.u += du;
+    b.v += dv;
+  }
+}
+
 // 按优先级排序，供 regionAtUV 使用
 const REGIONS_BY_PRIO = REGIONS.slice().sort((a, b) => a.prio - b.prio);
 
 // 公路网（u/v 坐标；kind: highway=柏油国道，dirt=土路）
+// 营地居中的放射式路网：中央大道 + 环城路 + 八条分区支路 + 外圈环岛公路，
+// 任意一条路的端点都落在另一条路上，全程成环、没有断头路。
 const ROADS = [
-  { id: 'main', name: '中央大道', kind: 'highway', u1: 39, v1: 0, u2: 148, v2: 0, w: 7.0, crossings: [54, 66, 78, 90, 102] },
-  { id: 'west', name: '西林公路', kind: 'highway', u1: 46, v1: 0, u2: 46, v2: -142, w: 5.2 },
-  { id: 'townStreet', name: '望沙镇主街', kind: 'highway', u1: 33, v1: -58, u2: 76, v2: -58, w: 4.4 },
-  { id: 'northLoop', name: '林区土路', kind: 'dirt', u1: 46, v1: -96, u2: 124, v2: -96, w: 4.6 },
-  { id: 'east', name: '东乡公路', kind: 'highway', u1: 66, v1: 36, u2: 66, v2: 86, w: 4.8 },
-  { id: 'lakeShore', name: '湖畔土路', kind: 'dirt', u1: 66, v1: 86, u2: 138, v2: 86, w: 4.4 },
-  { id: 'industrial', name: '工业支路', kind: 'highway', u1: 100, v1: -2, u2: 100, v2: -46, w: 5.0 },
-  { id: 'industrialLink', name: '厂区连接线', kind: 'dirt', u1: 100, v1: -46, u2: 142, v2: -46, w: 4.6 },
-  { id: 'militarySpur', name: '禁区支路', kind: 'dirt', u1: 124, v1: -96, u2: 124, v2: -126, w: 4.0 },
-  { id: 'wreckSpur', name: '坠机岔路', kind: 'dirt', u1: 112, v1: -46, u2: 112, v2: -58, w: 4.0 }
+  // ---- 中央大道：营地大门 → 环城路 → 青禾村（贯穿海岛南北主轴） ----
+  { id: 'main', name: '中央大道', kind: 'highway', u1: 39, v1: 0, u2: 140, v2: 0, w: 7.0, crossings: [54, 66, 78, 90, 102, 114, 126] },
+
+  // ---- 环城路：营地外的八边形环路，把八个方向的支路串起来 ----
+  { id: 'ring0', name: '环城路·东南段', kind: 'dirt', u1: 59, v1: 42, u2: 76.4, v2: 0, w: 3.8 },
+  { id: 'ring1', name: '环城路·南段', kind: 'dirt', u1: 76.4, v1: 0, u2: 59, v2: -42, w: 3.8 },
+  { id: 'ring2', name: '环城路·西南段', kind: 'dirt', u1: 59, v1: -42, u2: 17, v2: -59.4, w: 3.8 },
+  { id: 'ring3', name: '环城路·西段', kind: 'dirt', u1: 17, v1: -59.4, u2: -25, v2: -42, w: 3.8 },
+  { id: 'ring4', name: '环城路·西北段', kind: 'dirt', u1: -25, v1: -42, u2: -42.4, v2: 0, w: 3.8 },
+  { id: 'ring5', name: '环城路·北段', kind: 'dirt', u1: -42.4, v1: 0, u2: -25, v2: 42, w: 3.8 },
+  { id: 'ring6', name: '环城路·东北段', kind: 'dirt', u1: -25, v1: 42, u2: 17, v2: 59.4, w: 3.8 },
+  { id: 'ring7', name: '环城路·东段', kind: 'dirt', u1: 17, v1: 59.4, u2: 59, v2: 42, w: 3.8 },
+
+  // ---- 八条分区支路：从环城路放射到各分区 ----
+  { id: 'spokeCity', name: '旧城支路', kind: 'highway', u1: 76.4, v1: 0, u2: 89, v2: 32, w: 5.2 },
+  { id: 'spokeInd', name: '厂区支路', kind: 'highway', u1: 59, v1: 42, u2: 69, v2: 88, w: 5.0 },
+  { id: 'spokeWreck', name: '荒原支路', kind: 'dirt', u1: -42.4, v1: 0, u2: -93, v2: 0, w: 4.0 },
+  { id: 'spokeMil', name: '禁区支路', kind: 'dirt', u1: -25, v1: -42, u2: -73, v2: -30, w: 4.0 },
+  { id: 'spokeForest', name: '林场支路', kind: 'dirt', u1: 17, v1: -59.4, u2: 0, v2: -104, w: 4.2 },
+  { id: 'spokeTown', name: '望沙镇支路', kind: 'dirt', u1: 59, v1: -42, u2: 47, v2: -100, w: 4.4 },
+
+  // ---- 外圈环岛公路：把八个分区依次连成一圈，形成多组环路 ----
+  { id: 'outer1', name: '旧城—厂区公路', kind: 'dirt', u1: 89, v1: 32, u2: 69, v2: 88, w: 4.2 },
+  { id: 'outer2', name: '东岸公路', kind: 'dirt', u1: 69, v1: 88, u2: 23.3, v2: 88, w: 4.0 },
+  { id: 'outer3', name: '北岸公路', kind: 'dirt', u1: -48, v1: 52, u2: -93, v2: 0, w: 4.0 },
+  { id: 'outer4', name: '禁区联络线', kind: 'dirt', u1: -93, v1: 0, u2: -73, v2: -30, w: 3.8 },
+  { id: 'outer5', name: '西北林道', kind: 'dirt', u1: -73, v1: -30, u2: 0, v2: -104, w: 3.8 },
+  { id: 'outer6', name: '林场横线', kind: 'dirt', u1: 0, v1: -104, u2: 47, v2: -100, w: 3.8 },
+  { id: 'outer7', name: '西南环岛路', kind: 'highway', u1: 47, v1: -100, u2: 140, v2: 0, w: 5.0 },
+  { id: 'outer8', name: '城南环岛路', kind: 'highway', u1: 140, v1: 0, u2: 89, v2: 32, w: 5.0 },
+
+  // ---- 环湖路：绕月牙湖一圈，西端接环城路、南段接东岸公路，全程贴着湖岸走 ----
+  { id: 'lakeW', name: '环湖路·西岸', kind: 'dirt', u1: 34.86, v1: 52, u2: -48, v2: 52, w: 3.8 },
+  { id: 'lakeN', name: '环湖路·北岸', kind: 'dirt', u1: -48, v1: 52, u2: -48, v2: 122, w: 3.8 },
+  { id: 'lakeE', name: '环湖路·东岸', kind: 'dirt', u1: -48, v1: 122, u2: 23.3, v2: 122, w: 3.8 },
+  { id: 'lakeS', name: '环湖路·南岸', kind: 'dirt', u1: 23.3, v1: 122, u2: 23.3, v2: 52, w: 3.8 }
 ];
 
 // ---------- 查询 ----------
@@ -306,11 +362,59 @@ function distToRoadUV(u, v) {
 }
 
 // ============================================================
+// 海岛：以营地为中心的一座圆形大岛
+//  - 海岸线用角向噪声起伏，不会是一个死板的圆
+//  - 由外向内：深海 → 浅海 → 沙滩 → 荒野地形
+// ============================================================
+const ISLAND = {
+  cx: 8.5,       // 海岛中心 = 营地中心（营地 u/v 中点为 u=17,v=0）
+  cy: 8.5,
+  radius: 126,   // 海岸线基础半径（瓦片）
+  radiusAmp: 8,  // 海岸线起伏幅度
+  beach: 6.5     // 沙滩宽度
+};
+
+// 到海岸线的距离（>0 表示在岛内）
+function edgeDist(x, y) {
+  const dx = x - ISLAND.cx, dy = y - ISLAND.cy;
+  const r = Math.hypot(dx, dy);
+  const a = Math.atan2(dy, dx);
+  const ca = Math.cos(a), sa = Math.sin(a);
+  // 角向低频噪声：同一条射线上噪声恒定，海岸线才会平滑起伏
+  const n = fbm(ca * 2.6 + 13, sa * 2.6 - 7, 211) - 0.5;
+  const n2 = fbm(ca * 7.3 - 21, sa * 7.3 + 5, 307) - 0.5;
+  const coastR = ISLAND.radius + (n * 1.7 + n2 * 0.6) * ISLAND.radiusAmp;
+  return coastR - r;
+}
+
+// 海岸判定：返回 'sea' / 'beach' / null（内陆）
+function coastAt(x, y) {
+  const d = edgeDist(x, y);
+  if (d <= 0) return 'sea';
+  // 这里之外一定在沙滩内侧，省掉噪声采样
+  if (d > ISLAND.beach + 2) return null;
+  const n = fbm(x * 0.09 + 37, y * 0.09 - 19, 401) - 0.5;
+  const beachW = ISLAND.beach + n * 2.2;
+  if (d < 1.6) return 'sea';          // 紧贴海岸的一圈永远是水，避免露出直线接缝
+  if (d < beachW) return 'beach';
+  return null;
+}
+
+function isSeaAt(x, y) {
+  return coastAt(x, y) === 'sea';
+}
+
+// ============================================================
 // 地形判定：返回瓦片类型
 // sand 沙地 / grass 草地 / field 农田 / dirt 泥土 / gravel 砂砾
 // concrete 水泥地 / asphalt 柏油 / mud 泥滩 / water 水域
+// sea 海水 / beach 沙滩
 // ============================================================
 function terrainAt(u, v) {
+  // ---- 海岛海岸：最外层是海水，其内一圈沙滩 ----
+  const coast = coastAt((u + v) / 2, (u - v) / 2);
+  if (coast) return coast;
+
   const n = fbm(u * 0.09, v * 0.09, 3);
   const n2 = fbm(u * 0.23 + 9, v * 0.23 - 5, 23);
   const n3 = fbm(u * 0.13 - 17, v * 0.13 + 31, 41);
@@ -422,9 +526,13 @@ function terrainAt(u, v) {
 module.exports = {
   REGIONS,
   ROADS,
+  ISLAND,
   regionAt,
   regionAtUV,
   terrainAt,
+  coastAt,
+  isSeaAt,
+  edgeDist,
   randomPointInRegion,
   distToRoadUV,
   worldFromUV,

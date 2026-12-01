@@ -114,10 +114,294 @@ const BUILDING_ACCENTS = [
   { trim: '#73604C', band: '#B07A52', roof: '#4E5E5A', graffiti: 'rgba(190,190,170,0.45)' }
 ];
 
+// 没有连续外墙的建筑：墙面挂件会浮空，直接跳过
+const WALLKIT_SKIP = {
+  water_tower: 1, comms_tower: 1, wind_pump: 1, solar_farm: 1, drive_in: 1,
+  rail_yard: 1, suspension_bridge: 1, dam_gate: 1, concrete_plant: 1,
+  refinery: 1, supply_truck: 1, school_bus: 1, airplane_fuselage: 1,
+  highspeed_rail: 1, gas_station: 1, pipe_node: 1, fuel_cistern: 1, bunker: 1
+};
+
 function buildingSeed(x, y) {
   const a = Math.abs(Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1;
   const b = Math.abs(Math.sin(x * 39.3468 + y * 11.135) * 24634.6345) % 1;
-  return { a, b };
+  // 场地模板另用一组哈希，避免与涂装/高度相关
+  const c = Math.abs(Math.sin(x * 57.317 + y * 91.173) * 84358.5453) % 1;
+  const d = Math.abs(Math.sin(x * 21.771 + y * 33.419) * 57391.113) % 1;
+  return { a, b, c, d };
+}
+
+// ============================================================
+// 独立个体：屋顶设备 / 墙面挂件 / 院子杂物
+// ------------------------------------------------------------
+// 每栋楼按自身位置取一套「构件组合」，同款建筑不再是复制品：
+//   屋顶：卫星锅、水箱、空调、太阳能板、格构桅杆、通风管、杂物
+//   墙面：外挂爬梯、空调外机、配电箱、铁皮补丁、横幅、外灯
+//   院子：货箱托盘、轮胎工具车、沙袋哨位、半埋车件、油桶补给、电缆盘
+// 绘制全部使用世界坐标，直接进入建筑贴图烘焙流程。
+// ============================================================
+
+// 位置哈希（0..1），用于细部随机
+function siteRand(x, y, i) {
+  const v = Math.sin(x * 91.73 + y * 47.19 + i * 13.577) * 43758.5453;
+  return v - Math.floor(v);
+}
+
+// 屋顶设备组（六套互不相同的组合）
+function roofKit(r, wx, wy, hu, hv, z, v) {
+  const ctx = r.ctx, k = r.camZoom;
+  const L = wx - hu * 0.5, R = wx + hu * 0.5;
+  // 设备贴着屋脊布置：双坡屋顶上只有屋脊一条是水平最高面，
+  // 放在坡面上的水平设备必然会一侧悬空、一侧陷入屋顶
+  const F = wy - hv * 0.20, B = wy + hv * 0.20;
+  switch (v % 6) {
+    case 0: // 通讯 + 储水
+      r.dish(L + hu * 0.16, F + hv * 0.18, z, 0.9);
+      r.waterTank(R - hu * 0.18, F + hv * 0.2, z + 0.1, 0.38, 0.6);
+      r.cylinder(wx, B - hv * 0.1, z, 0.09, 0.5, '#8A9296');
+      break;
+    case 1: { // 太阳能板阵列 + 蓄电池
+      for (let i = 0; i < 3; i++) {
+        const px = L + hu * 0.22 + i * hu * 0.28;
+        r.box(px, F + hv * 0.26, z + 0.06, 0.86, 0.56, 0.07, '#2E4A66',
+          { outline: '#1E3448', outlineWidth: 0.8, shadowAO: false, rim: false });
+        for (let g = 0; g < 3; g++) {
+          r.wline(wx, wy, z + 0.14, [px - wx - 0.38, F + hv * 0.26 - wy + g * 0.18, 0],
+            [px - wx + 0.38, F + hv * 0.26 - wy + g * 0.18, 0], 'rgba(170,210,236,0.28)', 0.8);
+        }
+      }
+      r.box(R - hu * 0.2, B - hv * 0.15, z, 0.34, 0.28, 0.34, '#6E7678',
+        { outline: '#4A5254', outlineWidth: 0.8 });
+      break;
+    }
+    case 2: // 空调机组 + 风管
+      r.acUnit(L + hu * 0.2, F + hv * 0.2, z, 0.48);
+      r.acUnit(wx + hu * 0.08, B - hv * 0.2, z, 0.42);
+      r.cylinder(R - hu * 0.22, F + hv * 0.1, z, 0.1, 0.62, '#7E878B');
+      r.wline(wx, wy, z + 0.3, [L + hu * 0.2 - wx, F + hv * 0.2 - wy, 0],
+        [wx + hu * 0.08 - wx, B - hv * 0.2 - wy, 0], 'rgba(60,66,68,0.5)', 2);
+      break;
+    case 3: { // 格构桅杆 + 航标灯
+      const mx = wx + hu * 0.26, my = wy - hv * 0.1;
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 + 0.4;
+        r.wline(wx, wy, z, [mx - wx + Math.cos(a) * 0.14, my - wy + Math.sin(a) * 0.14, 0],
+          [mx - wx, my - wy, 1.05], '#7E8488', 1.5, 0.95);
+      }
+      for (let i = 1; i <= 3; i++) {
+        const t = i / 4;
+        r.wline(wx, wy, z + 1.05 * t, [mx - wx - 0.1, my - wy, 0], [mx - wx + 0.1, my - wy, 0],
+          'rgba(126,132,136,0.8)', 1.1);
+      }
+      const bp = r.worldToScreen(mx, my, z + 1.1);
+      ctx.fillStyle = '#C4483A';
+      ctx.beginPath();
+      ctx.arc(bp.x, bp.y, Math.max(1.6, 2.5 * k), 0, Math.PI * 2);
+      ctx.fill();
+      r.dish(L + hu * 0.14, B - hv * 0.16, z, 0.7);
+      break;
+    }
+    case 4: // 大水箱 + 管路
+      r.waterTank(wx - hu * 0.1, wy - hv * 0.05, z + 0.16, 0.5, 0.72);
+      r.wline(wx, wy, z + 0.1, [-hu * 0.45, hv * 0.3, 0], [-hu * 0.1, -hv * 0.05, 0],
+        'rgba(90,96,98,0.75)', 2.2);
+      r.wline(wx, wy, z + 0.1, [-hu * 0.1, -hv * 0.05, 0], [R - wx - 0.1, hv * 0.34, 0],
+        'rgba(90,96,98,0.75)', 2.2);
+      r.cylinder(R - hu * 0.16, B - hv * 0.12, z, 0.08, 0.44, '#8A9296');
+      break;
+    default: { // 屋顶杂物：废轮胎、木箱、铁皮
+      r.tires(R - hu * 0.2, F + hv * 0.22, z, 2);
+      r.crate(L + hu * 0.22, B - hv * 0.18, z, 0.38);
+      r.wpoly(wx, wy, z, [
+        [-hu * 0.05, -hv * 0.3, 0.02], [hu * 0.3, -hv * 0.18, 0.06],
+        [hu * 0.26, hv * 0.06, 0.02], [-hu * 0.02, hv * 0.02, 0]
+      ], '#9AA0A2', { stroke: '#6E7476', lineWidth: 0.9 });
+      break;
+    }
+  }
+}
+
+// 院子杂物（六套：货运 / 修理 / 哨位 / 废弃 / 补给 / 杂物）
+function yardClutter(r, wx, wy, hu, hv, v, flags) {
+  const ctx = r.ctx, k = r.camZoom;
+  const fx = wx - hu * 0.62, fy = wy + hv + 0.55;      // 前左院
+  const gx = wx + hu + 0.55, gy = wy + hv * 0.15;      // 前右院
+  switch (v % 6) {
+    case 0: // 货运装卸：木箱 + 托盘 + 油桶
+      r.crate(fx, fy, 0, 0.5);
+      r.crate(fx + 0.52, fy + 0.12, 0, 0.42);
+      r.crate(fx + 0.24, fy - 0.45, 0, 0.36);
+      r.barrel(gx, gy + 0.35, 0, '#8C5A3C');
+      r.barrel(gx + 0.28, gy + 0.6, 0, '#5E7A86');
+      break;
+    case 1: // 修理场：轮胎 + 工具车 + 铁桶
+      r.tires(fx, fy, 0, 3);
+      r.barrel(fx + 0.7, fy + 0.2, 0, '#5E7A86');
+      r.box(gx, gy + 0.25, 0, 0.62, 0.42, 0.5, '#7A5A3E',
+        { outline: '#4E3A26', outlineWidth: 1 });
+      r.wline(wx, wy, 0.52, [gx - wx - 0.3, gy + 0.25 - wy, 0], [gx - wx + 0.3, gy + 0.25 - wy, 0],
+        'rgba(60,48,34,0.5)', 1.6);
+      break;
+    case 2: // 哨位：沙袋 + 弹药箱 + 探照灯
+      r.poly([
+        r.worldToScreen(fx - 0.55, fy - 0.3, 0.02), r.worldToScreen(fx + 0.55, fy - 0.3, 0.02),
+        r.worldToScreen(fx + 0.5, fy + 0.32, 0.34), r.worldToScreen(fx - 0.5, fy + 0.3, 0.34)
+      ], '#C6B48C', { stroke: '#9A8A66', lineWidth: 0.9 });
+      for (let i = 0; i < 3; i++) {
+        r.wline(wx, wy, 0.2 + i * 0.12, [fx - wx - 0.5, fy - wy - 0.28, 0],
+          [fx - wx + 0.5, fy - wy - 0.28, 0], 'rgba(110,94,66,0.45)', 1);
+      }
+      r.box(fx + 0.72, fy + 0.1, 0, 0.36, 0.28, 0.28, '#6E6444',
+        { outline: '#4A422C', outlineWidth: 0.9 });
+      r.box(gx, gy + 0.3, 0, 0.14, 0.14, 1.25, '#5A5E60',
+        { outline: '#3A3E40', outlineWidth: 0.8, shadowAO: false });
+      const lp = r.worldToScreen(gx, gy + 0.3, 1.3);
+      ctx.fillStyle = '#E8DCB0';
+      ctx.beginPath();
+      ctx.ellipse(lp.x, lp.y, Math.max(1.6, 2.4 * k), Math.max(1.2, 1.8 * k), 0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    case 3: // 废弃：半埋车件 + 破木板 + 枯草
+      r.obox(fx + 0.2, fy - 0.15, 0.02, 1.3, 0.85, 0.42, 0.24, '#8A8272',
+        { outline: '#5E5648', outlineWidth: 1 });
+      r.wline(wx, wy, 0.44, [fx - wx - 0.3, fy - wy - 0.1, 0], [fx - wx + 0.4, fy - wy + 0.2, 0],
+        'rgba(120,110,94,0.8)', 3);
+      for (let i = 0; i < 4; i++) {
+        const a = siteRand(wx, wy, i + 3) * Math.PI * 2;
+        r.wline(wx, wy, 0.05, [fx - wx + 0.8 + Math.cos(a) * 0.2, fy - wy + 0.4 + Math.sin(a) * 0.2, 0],
+          [fx - wx + 0.8 + Math.cos(a) * 0.34, fy - wy + 0.4 + Math.sin(a) * 0.34, 0.22 + siteRand(wx, wy, i + 9) * 0.2],
+          '#8E7B4C', 1.2);
+      }
+      r.crate(gx, gy + 0.4, 0, 0.34);
+      break;
+    case 4: // 燃料补给：油桶组 + 手摇泵 + 警示牌
+      r.barrel(gx, gy - 0.15, 0, '#B8622E');
+      r.barrel(gx + 0.26, gy + 0.16, 0, '#8C5A3C');
+      r.barrel(gx - 0.2, gy + 0.4, 0, '#5E7A86');
+      r.warningStripes(gx, gy + 0.72, 0.02, 0.55, 0.18, 1, 0);
+      r.wline(wx, wy, 0.02, [gx - wx - 0.3, gy - wy - 0.3, 0], [gx - wx, gy - wy, 0.55],
+        'rgba(70,70,70,0.7)', 1.6);
+      r.barrel(fx, fy, 0, '#8C5A3C');
+      break;
+    default: // 杂物：电缆盘 + 铁皮 + 塑料筐
+      r.cylinder(fx, fy, 0, 0.32, 0.14, '#7A6A52');
+      r.cylinder(fx, fy, 0.14, 0.16, 0.16, '#5E5040');
+      r.poly([
+        r.worldToScreen(fx + 0.5, fy - 0.1, 0.02), r.worldToScreen(fx + 1.05, fy - 0.05, 0.02),
+        r.worldToScreen(fx + 1.0, fy + 0.4, 0.16), r.worldToScreen(fx + 0.5, fy + 0.35, 0.14)
+      ], '#9AA0A2', { stroke: '#6E7476', lineWidth: 0.9 });
+      r.crate(gx, gy + 0.25, 0, 0.32, '#5E7A86');
+      r.tires(gx + 0.42, gy - 0.3, 0, 1);
+      break;
+  }
+  if (flags & 1) {
+    // 侧院多一架靠墙的破梯子
+    r.wline(wx, wy, 0, [hu - 0.05, hv - 0.75, 0.02], [hu - 0.05, hv - 0.2, 1.5],
+      'rgba(126,102,70,0.9)', 2.2);
+    r.wline(wx, wy, 0, [hu - 0.05, hv - 0.55, 0.02], [hu - 0.05, hv - 0.02, 1.5],
+      'rgba(126,102,70,0.75)', 1.6);
+  }
+}
+
+// 墙面挂件（六套）：只作用在朝向相机的两个立面
+function wallKit(r, wx, wy, hu, hv, H, v) {
+  const ctx = r.ctx, k = r.camZoom;
+  if (H < 0.9) return;
+  switch (v % 6) {
+    case 0: // 外挂钢梯（右立面）
+      if (H > 1.5) {
+        const z0 = 0.2, z1 = H - 0.25;
+        r.wline(wx, wy, 0, [hu + 0.03, -0.32, z0], [hu + 0.03, -0.32, z1], '#7E8488', 1.6, 0.95);
+        r.wline(wx, wy, 0, [hu + 0.03, -0.62, z0], [hu + 0.03, -0.62, z1], '#7E8488', 1.6, 0.95);
+        const n = Math.max(3, Math.floor((z1 - z0) / 0.26));
+        for (let i = 1; i < n; i++) {
+          const z = z0 + (z1 - z0) * (i / n);
+          r.wline(wx, wy, 0, [hu + 0.03, -0.32, z], [hu + 0.03, -0.62, z], '#6E7478', 1.1, 0.9);
+        }
+      }
+      break;
+    case 1: // 空调外机 + 电线（左立面）
+      if (H > 1.2) {
+        panelY(r, wx, wy, hv + 0.05, -hu * 0.45, H * 0.52, 0.44, 0.34, '#A8AEB0');
+        panelY(r, wx, wy, hv + 0.06, -hu * 0.45, H * 0.52 + 0.04, 0.34, 0.2, '#7E8488');
+        r.wline(wx, wy, 0, [-hu * 0.45, hv + 0.08, H * 0.52], [-hu * 0.05, hv + 0.08, H - 0.2],
+          'rgba(48,44,40,0.45)', 1.2);
+        panelX(r, wx, wy, hu + 0.05, hv * 0.3, H * 0.44, 0.4, 0.3, '#9AA0A2');
+      }
+      break;
+    case 2: // 配电箱 + 电缆 + 接地线
+      panelY(r, wx, wy, hv + 0.05, hu * 0.4, 0.75, 0.34, 0.46, '#8A8E88');
+      panelY(r, wx, wy, hv + 0.06, hu * 0.4, 0.86, 0.26, 0.16, '#5E6260');
+      r.wline(wx, wy, 0, [hu * 0.4, hv + 0.08, 0.72], [hu * 0.4, hv + 0.08, 0.06],
+        'rgba(40,38,34,0.5)', 2.2);
+      r.wline(wx, wy, 0, [hu * 0.4, hv + 0.08, 1.2], [hu * 0.85, hv + 0.08, 1.9],
+        'rgba(40,38,34,0.4)', 1.4);
+      break;
+    case 3: // 铁皮补丁 + 破窗 + 铆钉
+      panelY(r, wx, wy, hv + 0.05, -hu * 0.1, H * 0.3, 0.72, 0.56, '#7E8488');
+      for (let i = 0; i < 6; i++) {
+        const u = -hu * 0.1 - 0.32 + (i % 3) * 0.32;
+        const z = H * 0.3 + 0.1 + Math.floor(i / 3) * 0.36;
+        panelY(r, wx, wy, hv + 0.06, u, z, 0.05, 0.05, 'rgba(60,64,66,0.8)');
+      }
+      panelX(r, wx, wy, hu + 0.05, -hv * 0.2, H * 0.34, 0.5, 0.42, '#2A221A');
+      break;
+    case 4: // 横幅 / 旧招牌
+      panelY(r, wx, wy, hv + 0.06, 0, H * 0.66, Math.min(hu * 1.5, 1.8), 0.34, '#C8B58A');
+      if (frontShown(r) && H > 1.4) {
+        const p = r.worldToScreen(wx, wy + hv + 0.07, H * 0.66 + 0.17);
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(70,52,34,0.8)';
+        ctx.font = 'bold ' + (Math.max(6, 9 * k)) + 'px "PingFang SC", sans-serif';
+        ctx.fillText(['停业', '清仓', '危险', '休息中', '危房'][Math.floor(siteRand(wx, wy, 21) * 5) % 5], p.x, p.y);
+        ctx.restore();
+      }
+      break;
+    default: // 消防梯挂件 + 外灯 + 挂钩
+      if (H > 1.6) {
+        r.wline(wx, wy, 0, [-hu + 0.12, hv + 0.05, H * 0.5], [-hu + 0.12, hv + 0.05, H - 0.3],
+          '#6E7478', 2, 0.9);
+        for (let i = 0; i < 3; i++) {
+          r.wline(wx, wy, 0, [-hu + 0.12, hv + 0.05, H * 0.55 + i * 0.3],
+            [-hu + 0.5, hv + 0.05, H * 0.55 + i * 0.3], '#6E7478', 1.6, 0.85);
+        }
+      }
+      panelY(r, wx, wy, hv + 0.05, hu * 0.3, H * 0.78, 0.1, 0.1, '#4A4640');
+      const ep = r.worldToScreen(wx + hu * 0.3, wy + hv + 0.06, H * 0.78);
+      ctx.fillStyle = r.darkK > 0.25 ? '#FFE1A0' : '#C8C2B0';
+      ctx.beginPath();
+      ctx.ellipse(ep.x, ep.y, Math.max(1.4, 2.2 * k), Math.max(1.1, 1.7 * k), 0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+  }
+
+  // ---------- 檐口雨水槽 + 落水管（所有实心房屋通用） ----------
+  if (H > 1.2) {
+    // 檐沟：沿前墙檐口一条，带两端堵头
+    r.wline(wx, wy, 0, [-hu + 0.06, hv + 0.07, H + 0.01], [hu - 0.06, hv + 0.07, H + 0.01],
+      '#8A9296', 2.4, 0.92);
+    r.wline(wx, wy, 0, [hu - 0.06, hv + 0.07, H + 0.01], [hu - 0.06, hv + 0.02, H - 0.03],
+      '#8A9296', 2.2, 0.9);
+    // 竖管：贴右下墙角，两道卡箍 + 底部弯头与水簸箕
+    const dx = hu - 0.05, dy = hv + 0.05;
+    r.box(wx + dx, wy + dy, 0.2, 0.075, 0.075, H - 0.24, '#8A9296',
+      { outline: '#5E6468', outlineWidth: 0.7, shadowAO: false, rim: false });
+    for (const zz of [0.55, 1.2]) {
+      if (zz > H - 0.35) continue;
+      r.wline(wx, wy, 0, [dx - 0.06, dy + 0.02, zz], [dx + 0.06, dy + 0.02, zz],
+        '#6E7478', 1.6, 0.9);
+    }
+    r.wline(wx, wy, 0, [dx, dy, 0.22], [dx + 0.26, dy + 0.1, 0.14], '#8A9296', 2.2, 0.9);
+    r.box(wx + dx + 0.3, wy + dy + 0.14, 0, 0.28, 0.22, 0.06, '#A8AEB0',
+      { outline: '#6E7478', outlineWidth: 0.7, shadowAO: false, rim: false });
+    // 檐沟里的落叶与积水
+    if (v % 3 === 0) {
+      r.wline(wx, wy, 0, [-hu * 0.5, hv + 0.07, H + 0.03], [-hu * 0.4, hv + 0.07, H + 0.03],
+        'rgba(70,60,36,0.55)', 2.4, 0.7);
+    }
+  }
 }
 
 // ============================================================
@@ -142,6 +426,9 @@ class Building {
     this.hasBand = sd.b > 0.42;
     this.hasGraffiti = sd.a > 0.56;
     this.accentSeed = sd.a;
+    // 独立个体：六套场地模板 + 三位挂件开关（同一坐标恒定，不同坐标不重样）
+    this.variant = Math.floor(sd.c * 6) % 6;
+    this.vFlags = Math.floor(sd.d * 8) % 8;
     this.hp = cfg.hp;
     this.maxHp = cfg.hp;
     this.name = cfg.name;
@@ -421,12 +708,20 @@ class Building {
       { outline: '#7C6042', outlineWidth: 1, shadowAO: false, rim: false });
 
     const fn = RENDERERS[this.type] || RENDERERS.shop;
+    // 院子杂物：画在楼体之前，让楼前围栏/台阶正确遮挡
+    yardClutter(r, wx, wy, hsx, hsy, this.variant, this.vFlags);
     fn.call(this, r, wx, wy, hsx, hsy);
 
-    // 风化细节（雨渍/裂缝/碎石）
-    this.weathering(r, wx, wy, hsx, hsy);
-    // 每栋建筑的独立涂装
-    this.accentDetail(r, wx, wy, hsx, hsy);
+    // 塔架 / 桥 / 场地类没有连续外墙，墙面挂件与墙身风化、涂装会浮空，跳过
+    const bare = WALLKIT_SKIP[this.type];
+    if (!bare) {
+      // 独立个体：墙面挂件（每栋楼的外挂结构各不相同）
+      wallKit(r, wx, wy, hsx, hsy, this.height, this.variant);
+      // 风化细节（雨渍/裂缝/碎石）
+      this.weathering(r, wx, wy, hsx, hsy);
+      // 每栋建筑的独立涂装
+      this.accentDetail(r, wx, wy, hsx, hsy);
+    }
   }
 
   // 取（必要时烘焙）建筑美术精灵；旋转中的建筑、或不支持离屏画布时返回 null
@@ -444,7 +739,7 @@ class Building {
     // 夜间窗灯是另一套外观，昼夜各烘焙一份
     const night = (r.darkK || 0) > 0.25 ? 'n' : 'd';
     const key = 'bld|' + this.type + '|' + this.styleId + '|' +
-      Math.round(this.height * 10) + '|' + night;
+      Math.round(this.height * 10) + '|' + this.variant + this.vFlags + '|' + night;
     const bx = cx - ex, by = cy - eyTop;
     const spr = r.worldSprite(key, bx, by, ex * 2, eyTop + eyBot, 4,
       (rr) => this.drawArt(rr, this.x, this.y, hsx, hsy));
@@ -463,6 +758,7 @@ const RENDERERS = {
   warehouse(r, wx, wy, hsx, hsy) {
     const wood = PALETTE.wallWood;
     const metal = '#9BA4A8';
+    const V = this.variant;
 
     // 一层金属墙
     r.box(wx, wy, 0.16, this.sx, this.sy, 1.15, metal,
@@ -482,12 +778,27 @@ const RENDERERS = {
     // 一层窗（左面）
     windowY(r, wx, wy, hsy, -0.9, 0.45, 0.62, 0.52);
     windowY(r, wx, wy, hsy, 0.9, 0.45, 0.62, 0.52);
-    // 一层门（右面）
-    panelX(r, wx, wy, hsx, -0.55, 0.16, 0.72, 0.95, '#3B2A1C');
-    panelX(r, wx, wy, hsx, -0.55, 0.16, 0.78, 1.0, PALETTE.accent, 'rgba(60,42,20,0.6)');
-    panelX(r, wx, wy, hsx, -0.55, 0.2, 0.68, 0.9, '#4A3524');
+    // 一层门（右面）：卷帘 / 双开 / 敞开的货门
+    if (V === 1) {
+      panelX(r, wx, wy, hsx, -0.55, 0.16, 1.28, 1.05, '#3A3E40');
+      for (let i = 0; i < 7; i++) {
+        panelX(r, wx, wy, hsx, -0.55, 0.2 + i * 0.14, 1.2, 0.1, i % 2 ? '#4A5052' : '#2E3335');
+      }
+      panelX(r, wx, wy, hsx, -0.55, 1.22, 1.34, 0.12, '#5E6466');
+    } else if (V === 5) {
+      // 门洞敞开，内里黑暗 + 靠着的两块门板
+      panelX(r, wx, wy, hsx, -0.55, 0.16, 1.3, 1.08, '#221A12');
+      r.wline(wx, wy, 0, [hsx + 0.02, -0.55 - 0.62, 0.2], [hsx + 0.02, -0.55 - 0.7, 1.2],
+        'rgba(140,110,70,0.85)', 2.4);
+      r.wline(wx, wy, 0, [hsx + 0.02, -0.55 + 0.5, 0.2], [hsx + 0.02, -0.55 + 0.42, 1.16],
+        'rgba(120,94,60,0.75)', 2.2);
+    } else {
+      panelX(r, wx, wy, hsx, -0.55, 0.16, 0.72, 0.95, '#3B2A1C');
+      panelX(r, wx, wy, hsx, -0.55, 0.16, 0.78, 1.0, PALETTE.accent, 'rgba(60,42,20,0.6)');
+      panelX(r, wx, wy, hsx, -0.55, 0.2, 0.68, 0.9, '#4A3524');
+    }
     // 门侧黄黑警示条
-    r.warningStripes(wx + hsx + 0.01, wy, 0.35, 0.9, 0.26, 1, 0);
+    r.warningStripes(wx + hsx + 0.01, wy, 0.35, V === 1 ? 1.3 : 0.9, 0.26, 1, 0);
 
     // 二层窗
     windowY(r, wx, wy, hsy - 0.07, -0.95, 1.6, 0.58, 0.5);
@@ -500,20 +811,76 @@ const RENDERERS = {
     r.roofGable(wx, wy, 2.36, this.sx - 0.1, this.sy - 0.1, rise, PALETTE.roofGreen,
       { overhang: 0.22, thickness: 0.1, corrugationCount: 9 });
 
-    // 屋顶设备
-    r.dish(wx - 0.7, wy - 0.55, 2.36 + rise * 0.55, 0.9);
-    r.waterTank(wx + 0.85, wy - 0.45, 2.52 + rise * 0.42, 0.42, 0.62);
-    r.acUnit(wx - 0.1, wy + 0.45, 2.42 + rise * 0.2, 0.5);
-    // 通风管
-    r.cylinder(wx + 0.2, wy - 0.1, 2.9, 0.1, 0.55, '#8A9296');
+    // 屋顶设备（每栋楼的组合不同）—— 高度取屋脊顶面
+    roofKit(r, wx, wy, hsx, hsy, 2.36 + rise + 0.04, V);
 
-    // 入口雨棚
-    r.awning(wx + hsx - 0.15, wy + hsy - 0.1, 1.35, 1.1, 0.62, '#9A6B42', '#7E5636');
-    // 地面台阶
-    r.stairs(wx + hsx + 0.2, wy - 0.55, 0, 1, 0, 2, 0.8, 0.09, 0.3, '#B49B78');
+    // 入口：钢棚 / 布雨棚 / 无棚（改装卸月台）
+    if (V === 1) {
+      // 混凝土装卸月台 + 防撞胶垫
+      r.box(wx + hsx + 0.52, wy - 0.55, 0, 1.1, 1.9, 0.62, '#A89880',
+        { outline: '#7C6E58', outlineWidth: 1 });
+      r.warningStripes(wx + hsx + 0.52, wy - 0.55 + 0.95, 0.6, 1.6, 0.12, 1, 0);
+      r.box(wx + hsx + 1.05, wy - 0.55, 0.62, 0.14, 0.2, 0.22, '#2E2A26',
+        { outline: '#1A1612', shadowAO: false, rim: false });
+    } else if (V === 3 || V === 4) {
+      // 钢架雨棚：立柱 + 横梁 + 条纹顶
+      r.box(wx + hsx + 1.15, wy - 0.15, 0, 0.16, 0.16, 1.55, '#6E7478',
+        { outline: '#494E52', outlineWidth: 0.9, shadowAO: false });
+      r.box(wx + hsx + 1.15, wy - 1.55, 0, 0.16, 0.16, 1.55, '#6E7478',
+        { outline: '#494E52', outlineWidth: 0.9, shadowAO: false });
+      r.box(wx + hsx + 0.55, wy - 0.85, 1.5, 1.5, 1.9, 0.12, '#9AA0A2',
+        { outline: '#6E7478', outlineWidth: 0.9 });
+      r.stairs(wx + hsx + 0.25, wy - 0.85, 0, 1, 0, 2, 0.9, 0.1, 0.3, '#B49B78');
+    } else if (V !== 5) {
+      r.awning(wx + hsx - 0.15, wy + hsy - 0.1, 1.35, 1.1, 0.62, '#9A6B42', '#7E5636');
+      r.stairs(wx + hsx + 0.2, wy - 0.55, 0, 1, 0, 2, 0.8, 0.09, 0.3, '#B49B78');
+    }
+
+    // 附属结构：侧接单层铁皮棚 / 外挂钢梯
+    if (V === 2) {
+      // 贴着一层前墙的外挂钢梯 + 二层小平台
+      const lx = -hsx + 0.75;
+      r.wline(wx, wy, 0, [lx, hsy + 0.07, 0.1], [lx, hsy + 0.07, 2.28], '#7E8488', 1.8, 0.95);
+      r.wline(wx, wy, 0, [lx + 0.4, hsy + 0.07, 0.1], [lx + 0.4, hsy + 0.07, 2.28], '#7E8488', 1.8, 0.95);
+      for (let i = 0; i < 9; i++) {
+        const z = 0.2 + i * 0.24;
+        r.wline(wx, wy, 0, [lx, hsy + 0.07, z], [lx + 0.4, hsy + 0.07, z], '#6E7478', 1.1);
+      }
+      r.box(wx + lx + 0.2, wy + hsy + 0.28, 2.24, 0.66, 0.5, 0.08, '#7E8488',
+        { outline: '#565C60', outlineWidth: 0.8 });
+      r.railing(wx + lx + 0.2, wy + hsy + 0.28, 2.32, 0.6, 0.46, 0.44, '#8A9296');
+      // 二层门
+      panelY(r, wx, wy, hsy + 0.004, lx + 0.2, 1.75, 0.5, 0.85, '#3B2A1C');
+    } else if (V === 3) {
+      // 侧接的铁皮披屋（贴着前墙根，斜顶）
+      const pw = Math.min(this.sx * 0.62, 2.6);
+      const px = wx - hsx + pw * 0.5;
+      const py = wy + hsy + 0.62;
+      r.box(px, py, 0, pw, 1.2, 1.15, '#9AA1A4',
+        { outline: '#6E7476', outlineWidth: 1 });
+      // 斜顶板
+      r.wpoly(wx, wy, 0, [
+        [px - wx - pw / 2, py - wy - 0.62, 1.2], [px - wx + pw / 2, py - wy - 0.62, 1.2],
+        [px - wx + pw / 2, py - wy + 0.66, 1.44], [px - wx - pw / 2, py - wy + 0.66, 1.44]
+      ], '#8E9698', { stroke: '#5E6466', lineWidth: 1.1 });
+      // 前立柱与堆在里面的料
+      for (let i = 0; i < 2; i++) {
+        r.box(px - pw / 2 + 0.16 + i * (pw - 0.32), py + 0.52, 0, 0.13, 0.13, 1.16, '#6E7478',
+          { outline: '#494E52', outlineWidth: 0.8, shadowAO: false });
+      }
+      r.crate(px - 0.25, py + 0.1, 0, 0.4);
+      r.barrel(px + 0.4, py - 0.1, 0, '#5E7A86');
+    }
 
     // 院子围栏（前方）
-    r.fence(wx - hsx - 0.5, wy + hsy + 0.95, wx + hsx + 0.6, wy + hsy + 0.95, 0.72, '#8D979C');
+    if (V % 2 === 0) {
+      r.fence(wx - hsx - 0.5, wy + hsy + 0.95, wx + hsx + 0.6, wy + hsy + 0.95, 0.72, '#8D979C');
+    } else {
+      // 半截倒塌的围栏
+      r.fence(wx - hsx - 0.5, wy + hsy + 0.95, wx - hsx + 1.4, wy + hsy + 0.95, 0.72, '#8D979C');
+      r.wline(wx, wy, 0, [-hsx + 1.5, hsy + 0.95, 0.1], [-hsx + 2.6, hsy + 1.15, 0.02],
+        'rgba(140,150,155,0.75)', 1.8);
+    }
     // 院子道具
     r.crate(wx - hsx - 0.15, wy + hsy + 0.45, 0, 0.45);
     r.barrel(wx - hsx + 0.35, wy + hsy + 0.5, 0, '#8C5A3C');
@@ -522,16 +889,40 @@ const RENDERERS = {
   // ---------- 车库/修理厂：两层，平顶带栏杆，黄色雨棚 ----------
   garage(r, wx, wy, hsx, hsy) {
     const wall = '#A8825E';
+    const V = this.variant;
     r.box(wx, wy, 0.16, this.sx, this.sy, 1.25, wall, { outline: '#7A5A3C' });
     claddingY(r, wx, wy, hsy, hsx, 0.16, 1.41, 0.22, '#7A5A3C');
 
     // 上层（金属灰）
     r.box(wx, wy, 1.41, this.sx - 0.1, this.sy - 0.1, 1.0, '#98A1A5', { outline: '#6E777B' });
 
-    // 车库大门（左面）
-    panelY(r, wx, wy, hsy, 0.15, 0.16, 1.5, 1.05, '#2E2A26');
-    for (let i = 0; i < 6; i++) {
-      panelY(r, wx, wy, hsy, 0.15, 0.2 + i * 0.17, 1.42, 0.12, i % 2 ? '#3E3A34' : '#353129');
+    // 车库门：不同实例的门型与开合状态不同
+    if (V === 1 || V === 4) {
+      // 两个独立车位门
+      for (const du of [-0.62, 0.52]) {
+        panelY(r, wx, wy, hsy, du, 0.16, 1.0, 1.05, '#2E2A26');
+        for (let i = 0; i < 5; i++) {
+          panelY(r, wx, wy, hsy, du, 0.2 + i * 0.18, 0.92, 0.12, i % 2 ? '#3E3A34' : '#353129');
+        }
+      }
+      panelY(r, wx, wy, hsy, -0.05, 0.16, 0.16, 1.1, '#8A6A44');
+    } else if (V === 2 || V === 5) {
+      // 大门拉开：露出工位、举升机与工具架
+      panelY(r, wx, wy, hsy, 0.15, 0.16, 1.5, 1.15, '#221A12');
+      r.box(wx - 0.45, wy + hsy - 0.45, 0.16, 1.0, 0.5, 0.22, '#4E5052',
+        { outline: '#2E3032', outlineWidth: 0.9, shadowAO: false });
+      r.wline(wx, wy, 0.4, [-0.95, hsy - 0.2, 0], [-0.95, hsy - 0.2, 0.9], '#5E6264', 2);
+      r.wline(wx, wy, 0.4, [-0.95, hsy - 0.2, 0.9], [-0.4, hsy - 0.3, 1.0], '#5E6264', 1.6);
+      // 工具架
+      panelY(r, wx, wy, hsy - 0.002, 0.78, 0.3, 0.5, 0.7, 'rgba(56,42,28,0.85)');
+      for (let i = 0; i < 3; i++) {
+        panelY(r, wx, wy, hsy + 0.002, 0.78, 0.42 + i * 0.18, 0.42, 0.04, 'rgba(150,130,100,0.55)');
+      }
+    } else {
+      panelY(r, wx, wy, hsy, 0.15, 0.16, 1.5, 1.05, '#2E2A26');
+      for (let i = 0; i < 6; i++) {
+        panelY(r, wx, wy, hsy, 0.15, 0.2 + i * 0.17, 1.42, 0.12, i % 2 ? '#3E3A34' : '#353129');
+      }
     }
     // 门框警示条
     r.warningStripes(wx - hsx - 0.01, wy, 0.3, 1.6, 0.14, -1, 0);
@@ -540,6 +931,12 @@ const RENDERERS = {
     windowX(r, wx, wy, hsx - 0.05, -0.8, 1.65, 0.55, 0.5);
     windowX(r, wx, wy, hsx - 0.05, 0.4, 1.65, 0.55, 0.5);
     windowY(r, wx, wy, hsy - 0.05, -0.7, 1.65, 0.55, 0.5);
+    if (V === 4) {
+      // 二层外廊
+      r.box(wx, wy + hsy + 0.18, 1.5, this.sx - 0.3, 0.55, 0.1, '#7E8488',
+        { outline: '#565C60', outlineWidth: 0.9 });
+      r.railing(wx, wy + hsy + 0.4, 1.62, this.sx - 0.3, 0.12, 0.42, '#7E8488');
+    }
 
     // 外挂楼梯到二层
     r.stairs(wx - hsx + 0.35, wy + hsy - 0.15, 0, 0, -1, 5, 0.7, 0.16, 0.26, '#8E6E4C');
@@ -548,23 +945,32 @@ const RENDERERS = {
     // 平顶 + 女儿墙
     r.roofFlat(wx, wy, 2.41, this.sx - 0.1, this.sy - 0.1, '#8C9599',
       { thickness: 0.16, parapet: 0.11, parapetHeight: 0.34 });
-    // 屋顶设备
-    r.acUnit(wx - 0.55, wy - 0.3, 2.57, 0.46);
-    r.acUnit(wx + 0.45, wy + 0.35, 2.57, 0.4);
-    r.cylinder(wx + 0.9, wy - 0.6, 2.57, 0.09, 0.5, '#7E878B');
+    // 屋顶设备（按实例换组合）
+    roofKit(r, wx, wy, hsx, hsy, 2.57, V);
+    if (V === 5) {
+      // 屋顶塌下的一角
+      r.wpoly(wx, wy, 2.5, [
+        [-hsx * 0.5, -hsy * 0.6, 0], [hsx * 0.2, -hsy * 0.5, 0.06],
+        [hsx * 0.1, hsy * 0.2, -0.22], [-hsx * 0.6, hsy * 0.1, -0.3]
+      ], 'rgba(46,38,30,0.55)');
+    }
 
-    // 黄色条纹雨棚（门上方）
-    r.awning(wx, wy + hsy - 0.02, 1.45, 1.45, 0.66, '#E8B23C', '#C08E22');
+    // 门口雨棚：条纹布棚 / 无棚
+    if (V % 3 !== 2) {
+      r.awning(wx, wy + hsy - 0.02, 1.45, 1.45, 0.66,
+        V % 2 ? '#C9483A' : '#E8B23C', V % 2 ? '#F2EDE2' : '#C08E22');
+    }
 
     // 地面道具
-    r.tires(wx + hsx + 0.15, wy + 0.2, 0, 3);
-    r.barrel(wx + hsx + 0.15, wy - 0.55, 0, '#5E7A86');
+    r.tires(wx + hsx + 0.15, wy + 0.2, 0, 2 + (V % 2));
+    r.barrel(wx + hsx + 0.15, wy - 0.55, 0, V % 2 ? '#5E7A86' : '#8C5A3C');
     r.crate(wx - hsx - 0.1, wy + hsy + 0.5, 0, 0.4);
   },
 
   // ---------- 餐厅 DINER：长条红建筑 + 招牌 ----------
   diner(r, wx, wy, hsx, hsy) {
     const red = PALETTE.wallRed;
+    const V = this.variant;
     r.box(wx, wy, 0.16, this.sx, this.sy, 2.15, red, { outline: PALETTE.wallRedD });
 
     // 墙面分缝
@@ -578,29 +984,57 @@ const RENDERERS = {
     panelY(r, wx, wy, hsy - 0.005, -1.35, 0.62, 0.9, 0.24, 'rgba(30,20,14,0.35)');
     panelY(r, wx, wy, hsy - 0.005, 0.0, 0.62, 0.9, 0.24, 'rgba(30,20,14,0.35)');
     panelY(r, wx, wy, hsy - 0.005, 1.35, 0.62, 0.9, 0.24, 'rgba(30,20,14,0.35)');
+    if (V === 4) {
+      // 橱窗玻璃破了一角
+      panelY(r, wx, wy, hsy + 0.006, 0.55, 1.1, 0.42, 0.3, 'rgba(26,18,12,0.75)');
+    }
 
     // 门（右面）
     panelX(r, wx, wy, hsx, 0.1, 0.16, 0.85, 1.25, '#3B2A1C');
     panelX(r, wx, wy, hsx, 0.1, 0.24, 0.68, 1.05, PALETTE.glassDark);
     panelX(r, wx, wy, hsx, 0.1, 0.24, 0.68, 0.45, PALETTE.glass);
 
-    // 招牌底板（左面墙上方）
-    panelY(r, wx, wy, hsy + 0.01, 0, 1.55, 3.6, 0.62, '#3E332C');
-    // 招牌文字（只在前墙朝向相机时绘制，避免旋转后浮空）
+    // 招牌：墙面灯箱 / 路边立柱招牌（两种完全不同的做法）
     const ctx = r.ctx;
-    if (frontShown(r)) {
-      const pL = r.worldToScreen(wx - 1.55, wy + hsy + 0.02, 1.86);
-      const pR = r.worldToScreen(wx + 1.55, wy + hsy + 0.02, 1.86);
-      ctx.save();
-      ctx.translate((pL.x + pR.x) / 2, (pL.y + pR.y) / 2);
-      ctx.rotate(Math.atan2(pR.y - pL.y, pR.x - pL.x));
-      ctx.font = UI.font((22 * r.camZoom), true, '"Arial Black", sans-serif');
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = r.nightK > 0.25 ? '#FFCF7A' : '#F2E6C8';
-      ctx.fillText('D  I  N  E  R', 0, 0);
-      ctx.restore();
-      if (r.nightK > 0.25) r.windowGlow(wx, wy + hsy, 1.86, 1.3);
+    if (V % 2 === 0) {
+      panelY(r, wx, wy, hsy + 0.01, 0, 1.55, 3.6, 0.62, '#3E332C');
+      if (frontShown(r)) {
+        const pL = r.worldToScreen(wx - 1.55, wy + hsy + 0.02, 1.86);
+        const pR = r.worldToScreen(wx + 1.55, wy + hsy + 0.02, 1.86);
+        ctx.save();
+        ctx.translate((pL.x + pR.x) / 2, (pL.y + pR.y) / 2);
+        ctx.rotate(Math.atan2(pR.y - pL.y, pR.x - pL.x));
+        ctx.font = UI.font((22 * r.camZoom), true, '"Arial Black", sans-serif');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        // 文字按灯箱实际宽度缩放，避免撑出灯箱外
+        const label = 'DINER';
+        const tw = ctx.measureText(label).width;
+        const maxW = Math.hypot(pR.x - pL.x, pR.y - pL.y) * 0.78;
+        if (tw > maxW) ctx.scale(maxW / tw, 1);
+        ctx.fillStyle = r.nightK > 0.25 ? '#FFCF7A' : '#F2E6C8';
+        ctx.fillText(label, 0, 0);
+        ctx.restore();
+        if (r.nightK > 0.25) r.windowGlow(wx, wy + hsy, 1.86, 1.3);
+      }
+    } else {
+      // 独立立柱招牌：杆 + 双面灯箱（立到楼体轮廓之外，避免压墙）
+      const px = wx + hsx + 2.55, py = wy + hsy + 0.55;
+      r.box(px, py, 0, 0.13, 0.13, 2.7, '#6E7478',
+        { outline: '#494E52', outlineWidth: 0.8, shadowAO: false });
+      r.box(px, py, 2.2, 0.9, 0.16, 0.64, '#3E332C',
+        { outline: '#24201C', outlineWidth: 0.9, shadowAO: false });
+      if (frontShown(r)) {
+        const sp = r.worldToScreen(px, py + 0.09, 2.52);
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = r.nightK > 0.25 ? '#FFD488' : '#E8DCC0';
+        ctx.font = UI.font((11 * r.camZoom), true, '"Arial Black", sans-serif');
+        ctx.fillText('DINER', sp.x, sp.y);
+        ctx.restore();
+        if (r.nightK > 0.25) r.windowGlow(px, py, 2.52, 0.7);
+      }
     }
 
     // 屋顶（低矮双坡 红）
@@ -608,22 +1042,52 @@ const RENDERERS = {
     r.roofGable(wx, wy, 2.31, this.sx - 0.06, this.sy - 0.06, rise, PALETTE.roofRed,
       { overhang: 0.26, thickness: 0.11, corrugationCount: 6 });
 
-    // 屋顶通风
-    r.acUnit(wx - 1.0, wy - 0.35, 2.31 + rise * 0.5, 0.42);
-    r.cylinder(wx + 0.9, wy + 0.1, 2.31 + rise * 0.4, 0.1, 0.45, '#8A9296');
+    // 屋顶设备（按实例换组合）—— 高度取屋脊顶面
+    roofKit(r, wx, wy, hsx, hsy, 2.31 + rise + 0.04, V);
 
-    // 雨棚（橱窗上方）
-    r.awning(wx - 0.4, wy + hsy - 0.02, 3.0, 1.0, 0.62, '#E8B23C', '#C9483A');
+    // 雨棚（橱窗上方）：颜色与有无按实例区分
+    if (V !== 3) {
+      const aA = ['#E8B23C', '#C9483A', '#5C8C6A'][V % 3];
+      const aB = V % 3 === 1 ? '#F2EDE2' : '#C08E22';
+      r.awning(wx - 0.4, wy + hsy - 0.02, 1.46, 3.0, 1.0, aA, aB);
+    }
+
+    // 户外餐位：遮阳伞 + 桌椅（部分实例才有）
+    if (V === 1 || V === 4) {
+      const tx = wx - hsx + 1.2, ty = wy + hsy + 0.75;
+      r.box(tx, ty, 0.02, 0.5, 0.5, 0.36, '#8A6A44', { outline: '#5E4628', outlineWidth: 0.9 });
+      r.box(tx - 0.42, ty + 0.05, 0.02, 0.24, 0.24, 0.22, '#6E5236', { outline: '#463220', outlineWidth: 0.8 });
+      r.box(tx + 0.42, ty - 0.05, 0.02, 0.24, 0.24, 0.22, '#6E5236', { outline: '#463220', outlineWidth: 0.8 });
+      // 遮阳伞
+      r.cylinder(tx, ty, 0.38, 0.035, 1.0, '#8A8E90');
+      const up = r.worldToScreen(tx, ty, 1.42);
+      ctx.save();
+      ctx.fillStyle = V === 1 ? '#C9483A' : '#5C8C6A';
+      ctx.strokeStyle = 'rgba(40,30,22,0.4)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(up.x - 17 * r.camZoom, up.y + 3 * r.camZoom);
+      ctx.lineTo(up.x, up.y - 7 * r.camZoom);
+      ctx.lineTo(up.x + 17 * r.camZoom, up.y + 3 * r.camZoom);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // 门口轮胎与油桶
     r.tires(wx + hsx + 0.35, wy + 0.55, 0, 2);
     r.barrel(wx + hsx + 0.3, wy - 0.5, 0, '#8C5A3C');
-    r.fence(wx - hsx - 0.4, wy + hsy + 0.9, wx - hsx + 1.2, wy + hsy + 0.9, 0.68, '#8D979C');
+    if (V % 2 === 0) {
+      r.fence(wx - hsx - 0.4, wy + hsy + 0.9, wx - hsx + 1.2, wy + hsy + 0.9, 0.68, '#8D979C');
+    }
   },
 
   // ---------- 集装箱堆叠 ----------
   stack(r, wx, wy, hsx, hsy) {
     const colors = ['#5C7C93', '#7C8C5A', '#9A6A47'];
+    const V = this.variant;
+    const sx = this.sx, sy = this.sy;
     r.shadow(wx, wy, 1.9, 1.5, 0.34);
 
     const drawContainer = (cx, cy, cz, cw, ch, chh, col, oc) => {
@@ -648,39 +1112,114 @@ const RENDERERS = {
       r.wline(cx, cy, 0, [-cw / 2, ch / 2, cz + chh], [cw / 2, ch / 2, cz + chh], 'rgba(255,255,255,0.26)', 1.1);
     };
 
-    drawContainer(wx - 0.55, wy + 0.5, 0.16, this.sx * 0.85, this.sy * 0.8, 1.0, colors[0], '#3E5566');
-    drawContainer(wx + 0.95, wy + 0.5, 0.16, this.sx * 0.72, this.sy * 0.78, 1.0, colors[1], '#5A6A42');
-    drawContainer(wx - 0.4, wy + 0.1, 1.16, this.sx * 0.78, this.sy * 0.74, 0.95, colors[2], '#6E4A31');
+    // 每座堆场的箱体数量与摆放完全不同
+    if (V === 1) {
+      // 三层高塔 + 侧边单箱
+      drawContainer(wx - 0.45, wy + 0.35, 0.16, sx * 0.8, sy * 0.78, 0.95, colors[0], '#3E5566');
+      drawContainer(wx - 0.45, wy + 0.35, 1.11, sx * 0.8, sy * 0.78, 0.95, colors[2], '#6E4A31');
+      drawContainer(wx - 0.45, wy + 0.35, 2.06, sx * 0.8, sy * 0.78, 0.95, colors[1], '#5A6A42');
+      drawContainer(wx + 1.05, wy + 0.6, 0.16, sx * 0.66, sy * 0.74, 0.95, colors[1], '#5A6A42');
+    } else if (V === 2 || V === 5) {
+      // L 形散放 + 敞开的箱门
+      drawContainer(wx - 0.7, wy + 0.45, 0.16, sx * 0.82, sy * 0.76, 0.95, colors[2], '#6E4A31');
+      drawContainer(wx + 0.9, wy + 0.45, 0.16, sx * 0.72, sy * 0.76, 0.95, colors[0], '#3E5566');
+      drawContainer(wx - 0.7, wy - 1.05, 0.16, sx * 0.82, sy * 0.72, 0.95, colors[1], '#5A6A42');
+      // 敞开的门：黑洞 + 斜靠门板
+      r.wpoly(wx + 0.9, wy + 0.45, 0.2, [
+        [-sx * 0.3, sy * 0.375 + 0.004, 0], [sx * 0.05, sy * 0.375 + 0.004, 0],
+        [sx * 0.05, sy * 0.375 + 0.004, 0.78], [-sx * 0.3, sy * 0.375 + 0.004, 0.78]
+      ], '#1A1612');
+      r.wline(wx, wy, 0, [0.9 + sx * 0.05, sy * 0.375 + 0.01, 0.1],
+        [0.9 + sx * 0.3, sy * 0.375 + 0.16, 0.86], 'rgba(70,58,44,0.9)', 2.4);
+    } else if (V === 3) {
+      // 一只侧翻的箱子
+      r.obox(wx + 0.75, wy + 0.15, 0.16, sy * 0.8, 1.0, sx * 0.8, 0.3, colors[0],
+        { outline: '#3E5566', outlineWidth: 1.1 });
+      drawContainer(wx - 0.75, wy + 0.5, 0.16, sx * 0.8, sy * 0.76, 0.95, colors[2], '#6E4A31');
+      drawContainer(wx - 0.75, wy + 0.5, 1.11, sx * 0.8, sy * 0.76, 0.95, colors[1], '#5A6A42');
+    } else {
+      drawContainer(wx - 0.55, wy + 0.5, 0.16, sx * 0.85, sy * 0.8, 1.0, colors[0], '#3E5566');
+      drawContainer(wx + 0.95, wy + 0.5, 0.16, sx * 0.72, sy * 0.78, 1.0, colors[1], '#5A6A42');
+      drawContainer(wx - 0.4, wy + 0.1, 1.16, sx * 0.78, sy * 0.74, 0.95, colors[2], '#6E4A31');
+    }
 
-    // 门锁杆
+    // 门锁杆（只在正面一层的箱子上）
     for (let i = 0; i < 4; i++) {
-      r.wline(wx - 0.4, wy + 0.1, 0, [-this.sx * 0.39 + i * 0.34, this.sy * 0.37 + 0.006, 1.45],
-        [-this.sx * 0.39 + i * 0.34, this.sy * 0.37 + 0.006, 2.05], 'rgba(30,24,18,0.55)', 2);
+      r.wline(wx - 0.4, wy + 0.1, 0, [-sx * 0.39 + i * 0.34, sy * 0.37 + 0.006, 1.45],
+        [-sx * 0.39 + i * 0.34, sy * 0.37 + 0.006, 2.05], 'rgba(30,24,18,0.55)', 2);
     }
 
     // 警示条
-    r.warningStripes(wx - 0.4 - this.sx * 0.39, wy + 0.1, 1.42, 0.7, 0.22, -1, 0);
+    r.warningStripes(wx - 0.4 - sx * 0.39, wy + 0.1, V === 3 ? 0.7 : 1.42, 0.7, 0.22, -1, 0);
 
-    // 顶部油桶 / 木箱
-    r.crate(wx - 0.4, wy + 0.1, 2.11, 0.4);
-    r.barrel(wx + 0.15, wy + 0.3, 2.11, '#5E7A86');
+    // 顶部油桶 / 木箱 / 吊钩
+    if (V === 1) {
+      r.crate(wx - 0.45, wy + 0.35, 3.01, 0.4);
+      r.barrel(wx - 0.1, wy + 0.5, 3.01, '#5E7A86');
+    } else if (V === 5) {
+      // 吊车吊钩悬在箱体上方
+      r.wline(wx, wy, 2.9, [0, 0, 0], [0, 0, 1.5], '#4E5254', 1.6);
+      r.wline(wx, wy, 4.4, [-0.5, 0, 0], [0.5, 0, 0], '#7E8488', 2.2);
+      r.wline(wx, wy, 4.4, [0, 0, 0], [0, 0.02, -1.5], '#4E5254', 1.4);
+      const hp = r.worldToScreen(wx, wy + 0.02, 2.85);
+      r.ctx.strokeStyle = '#9AA0A2';
+      r.ctx.lineWidth = 2;
+      r.ctx.beginPath();
+      r.ctx.arc(hp.x, hp.y, 3.4 * r.camZoom, Math.PI * 0.15, Math.PI * 0.95);
+      r.ctx.stroke();
+    } else if (V !== 3) {
+      r.crate(wx - 0.4, wy + 0.1, V === 0 ? 2.11 : 1.11, 0.4);
+      r.barrel(wx + 0.15, wy + 0.3, V === 0 ? 2.11 : 1.11, '#5E7A86');
+    }
 
     // 围栏
     r.fence(wx - hsx - 0.3, wy + hsy + 0.8, wx + hsx + 0.4, wy + hsy + 0.8, 0.7, '#8D979C');
-    r.tires(wx + hsx + 0.4, wy - 0.1, 0, 3);
+    r.tires(wx + hsx + 0.4, wy - 0.1, 0, 2 + (V % 2));
   },
 
   // ---------- 小商店 / 售货亭 ----------
   shop(r, wx, wy, hsx, hsy) {
     r.box(wx, wy, 0.16, this.sx, this.sy, 1.7, '#C0A277', { outline: '#8E7150' });
     claddingY(r, wx, wy, hsy, hsx, 0.16, 1.86, 0.4, '#8E7150');
+    const V = this.variant;
 
-    // 大橱窗
-    windowY(r, wx, wy, hsy, 0, 0.5, 1.3, 0.8);
-    panelY(r, wx, wy, hsy - 0.005, 0, 0.56, 1.0, 0.2, 'rgba(30,22,16,0.3)');
+    if (V === 3 || V === 4) {
+      // 停业：橱窗用木板封死 + 手写告示
+      panelY(r, wx, wy, hsy + 0.004, 0, 0.5, 1.4, 0.86, '#7E5E3C');
+      for (let i = 0; i < 4; i++) {
+        panelY(r, wx, wy, hsy + 0.008, 0, 0.56 + i * 0.21, 1.36, 0.16,
+          i % 2 ? '#8E6A44' : '#6E5032');
+      }
+      panelY(r, wx, wy, hsy + 0.012, 0.1, 0.98, 0.5, 0.26, '#E4DCC4');
+      if (frontShown(r)) {
+        const np = r.worldToScreen(wx + 0.1, wy + hsy + 0.02, 1.11);
+        const nc = r.ctx;
+        nc.save();
+        nc.textAlign = 'center';
+        nc.textBaseline = 'middle';
+        nc.fillStyle = 'rgba(90,60,36,0.85)';
+        nc.font = 'bold ' + (9 * r.camZoom) + 'px "PingFang SC", sans-serif';
+        nc.fillText('停 业', np.x, np.y);
+        nc.restore();
+      }
+    } else {
+      // 大橱窗
+      windowY(r, wx, wy, hsy, 0, 0.5, 1.3, 0.8);
+      panelY(r, wx, wy, hsy - 0.005, 0, 0.56, 1.0, 0.2, 'rgba(30,22,16,0.3)');
+    }
 
-    // 条纹雨棚
-    r.awning(wx, wy + hsy - 0.02, this.sx - 0.2, 0.9, 0.6, '#C9483A', '#F2EDE2');
+    // 条纹雨棚：一半实例是卷起的（只剩支架）
+    if (V % 2 === 0) {
+      r.awning(wx, wy + hsy - 0.02, 1.45, this.sx - 0.2, 0.9,
+        V === 0 ? '#C9483A' : '#5C8C6A', V === 0 ? '#F2EDE2' : '#D8D0B8');
+    } else {
+      r.wline(wx, wy, 0, [-this.sx * 0.42, hsy + 0.12, 1.42], [this.sx * 0.42, hsy + 0.12, 1.42],
+        '#6E7478', 1.8, 0.9);
+      r.wline(wx, wy, 0, [-this.sx * 0.42, hsy + 0.12, 1.42], [-this.sx * 0.42, hsy + 0.04, 1.6],
+        '#6E7478', 1.4, 0.85);
+      r.wline(wx, wy, 0, [this.sx * 0.42, hsy + 0.12, 1.42], [this.sx * 0.42, hsy + 0.04, 1.6],
+        '#6E7478', 1.4, 0.85);
+    }
 
     // 屋顶
     r.roofGable(wx, wy, 1.86, this.sx, this.sy, 0.55, PALETTE.roofRust,
@@ -695,57 +1234,147 @@ const RENDERERS = {
       c2.textBaseline = 'middle';
       c2.font = 'bold ' + (12 * r.camZoom) + 'px "PingFang SC", sans-serif';
       c2.fillStyle = r.nightK > 0.25 ? '#FFD488' : '#D9C79C';
-      c2.fillText('杂货', sp2.x, sp2.y);
+      c2.fillText(['杂货', '五金', '食杂', '旧货', '油站', '修配'][V % 6], sp2.x, sp2.y);
       c2.restore();
       if (r.nightK > 0.25) r.windowGlow(wx, wy + hsy, 1.33, 0.6);
     }
 
-    r.crate(wx + hsx + 0.3, wy + 0.3, 0, 0.35);
+    // 门口：冰柜 / 报刊架 / 木箱，按实例不同
+    if (V === 1 || V === 4) {
+      r.box(wx + hsx + 0.35, wy + 0.35, 0, 0.55, 0.4, 0.45, '#D8DCE0',
+        { outline: '#9AA0A4', outlineWidth: 1 });
+      r.box(wx + hsx + 0.35, wy + 0.35, 0.45, 0.5, 0.36, 0.05, '#B8BEC2',
+        { outline: '#8A9094', outlineWidth: 0.8, shadowAO: false, rim: false });
+    } else if (V === 2 || V === 5) {
+      r.box(wx + hsx + 0.3, wy + 0.2, 0, 0.4, 0.26, 0.5, '#7E8488',
+        { outline: '#565C60', outlineWidth: 0.9 });
+      r.wline(wx, wy, 0.5, [hsx + 0.1, 0.2, 0], [hsx + 0.5, 0.2, 0], '#5E6468', 1.4);
+      r.crate(wx + hsx + 0.3, wy - 0.45, 0, 0.32);
+    } else {
+      r.crate(wx + hsx + 0.3, wy + 0.3, 0, 0.35);
+    }
   },
 
   // ---------- 房屋废墟 ----------
   ruin(r, wx, wy, hsx, hsy) {
     const w = '#B39A78';
+    const V = this.variant;
     // 主墙（矮）
     r.box(wx, wy, 0.16, this.sx, this.sy, 1.0, w, { outline: '#7E6A4E' });
     claddingY(r, wx, wy, hsy, hsx, 0.16, 1.16, 0.3, '#7E6A4E');
-    // 残破上墙
-    r.box(wx - 0.35, wy, 1.16, this.sx * 0.55, this.sy, 0.75, '#A88E6C',
-      { outline: '#7E6A4E' });
+    // 残破上墙：每栋的残墙位置不同（左 / 右 / 前后两段）
+    if (V === 1 || V === 4) {
+      r.box(wx + 0.4, wy, 1.16, this.sx * 0.5, this.sy, 0.68, '#A88E6C',
+        { outline: '#7E6A4E' });
+    } else if (V === 2 || V === 5) {
+      r.box(wx - 0.4, wy, 1.16, this.sx * 0.42, this.sy, 0.82, '#A88E6C',
+        { outline: '#7E6A4E' });
+      r.box(wx + 0.55, wy - 0.4, 1.16, this.sx * 0.28, this.sy * 0.6, 0.5, '#A1866A',
+        { outline: '#7E6A4E' });
+    } else {
+      r.box(wx - 0.35, wy, 1.16, this.sx * 0.55, this.sy, 0.75, '#A88E6C',
+        { outline: '#7E6A4E' });
+    }
     // 破洞
-    panelY(r, wx, wy, hsy + 0.004, 0.5, 0.4, 0.7, 0.6, '#2A2018');
+    panelY(r, wx, wy, hsy + 0.004, V % 2 ? -0.5 : 0.5, 0.4, 0.7, 0.6, '#2A2018');
     // 断裂屋顶板
-    r.wpoly(wx, wy, 0, [
-      [-hsx, hsy, 1.95], [hsx * 0.3, hsy, 1.7], [hsx * 0.3, 0, 1.95], [-hsx, 0, 2.2]
-    ], '#9A6A47', { stroke: '#6E4A31', lineWidth: 1.2 });
+    if (V !== 3) {
+      r.wpoly(wx, wy, 0, [
+        [-hsx, hsy, 1.95], [hsx * 0.3, hsy, 1.7], [hsx * 0.3, 0, 1.95], [-hsx, 0, 2.2]
+      ], '#9A6A47', { stroke: '#6E4A31', lineWidth: 1.2 });
+    }
     // 掉落的瓦片 / 碎砖
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4 + (V % 3); i++) {
       const a = i * 1.3;
       r.box(wx + Math.cos(a) * 1.6, wy + Math.sin(a) * 1.10, 0.16, 0.22, 0.16, 0.1, '#8E6E4C',
         { outline: '#6A4E32', outlineWidth: 0.8, shadowAO: false, rim: false });
     }
     // 裸露钢筋
     r.wline(wx - 0.35 + hsx * 0.3, wy, 0, [0, 0, 0.6], [0.1, 0, 0.95], '#6A5A4A', 1.6);
+    // 每栋废墟的「遗留物」不同
+    if (V === 2) {
+      // 半埋的车头
+      r.obox(wx + hsx + 0.75, wy + hsy + 0.35, 0.02, 1.5, 0.9, 0.5, 0.3, '#8A8272',
+        { outline: '#5E5648', outlineWidth: 1 });
+      r.poly([
+        r.worldToScreen(wx + hsx + 0.2, wy + hsy + 0.6, 0.5),
+        r.worldToScreen(wx + hsx + 1.2, wy + hsy + 0.5, 0.5),
+        r.worldToScreen(wx + hsx + 1.1, wy + hsy + 0.2, 0.02),
+        r.worldToScreen(wx + hsx + 0.3, wy + hsy + 0.25, 0.02)
+      ], 'rgba(150,132,102,0.55)');
+    } else if (V === 4) {
+      // 残墙里长出的枯树
+      r.wline(wx, wy, 1.6, [-hsx * 0.4, 0.2, 0], [-hsx * 0.5, 0.35, 1.1], '#6E5236', 2.2);
+      for (let i = 0; i < 4; i++) {
+        r.wline(wx, wy, 2.2 + i * 0.1, [-hsx * 0.5, 0.35, 0],
+          [-hsx * 0.5 + (i % 2 ? 0.34 : -0.3), 0.42, 0.34], '#6E5236', 1.2);
+      }
+    } else if (V === 5) {
+      // 坍塌的二楼楼板斜靠
+      r.wpoly(wx, wy, 0, [
+        [-hsx * 0.9, hsy * 0.2, 0.35], [hsx * 0.15, hsy, 0.12],
+        [hsx * 0.2, -hsy * 0.2, 0.9], [-hsx * 0.7, -hsy * 0.1, 1.2]
+      ], 'rgba(180,166,140,0.9)', { stroke: '#7E6A4E', lineWidth: 1.1 });
+    }
   },
 
   // ---------- 加油站 ----------
   gas(r, wx, wy, hsx, hsy) {
+    const V = this.variant;
     // 便利店小屋
     r.box(wx - 1.1, wy - 0.6, 0.16, 2.2, 1.9, 1.9, '#B98E62', { outline: '#87653F' });
     windowY(r, wx - 1.1, wy - 0.6, 0.95, 0, 0.6, 1.2, 0.7);
     r.roofFlat(wx - 1.1, wy - 0.6, 2.06, 2.2, 1.9, '#8C9599', { parapetHeight: 0.22 });
 
-    // 加油棚
-    for (const p of [[-0.6, 1.0], [1.3, 1.0]]) {
-      r.cylinder(wx + p[0], wy + p[1], 0.16, 0.11, 2.3, '#C8CDD0');
+    if (V === 1) {
+      // 加油棚塌了：只剩两根柱子和斜挂的棚角
+      r.cylinder(wx - 0.6, wy + 1.0, 0.16, 0.11, 2.3, '#C8CDD0');
+      r.cylinder(wx + 1.3, wy + 1.0, 0.16, 0.11, 1.2, '#B8BEC2');
+      r.wpoly(wx, wy, 2.1, [
+        [-0.9, 0.05, 0], [1.35, -0.05, 0.15], [1.1, 1.0, 0.55], [-1.2, 1.0, 0.28]
+      ], '#C8CDD0', { stroke: '#8E9698', lineWidth: 1.1 });
+      r.wline(wx, wy, 0.16, [-0.6, 1.0, 2.2], [0.9, 1.0, 0.55], '#7E8488', 1.6);
+    } else if (V === 5) {
+      // 没有大棚：只在加油机上方架了一块铁皮
+      r.cylinder(wx - 0.35, wy + 0.9, 0.16, 0.09, 2.0, '#9AA0A2');
+      r.cylinder(wx + 0.55, wy + 0.9, 0.16, 0.09, 2.0, '#9AA0A2');
+      r.box(wx + 0.1, wy + 0.9, 2.16, 1.7, 1.2, 0.1, '#B8BEC2',
+        { outline: '#8E9698', outlineWidth: 1 });
+    } else {
+      // 加油棚
+      for (const p of [[-0.6, 1.0], [1.3, 1.0]]) {
+        r.cylinder(wx + p[0], wy + p[1], 0.16, 0.11, 2.3, '#C8CDD0');
+      }
+      r.box(wx + 0.35, wy + 1.0, 2.46, 3.0, 2.0, 0.26, '#D9DDDF', { outline: '#9AA2A6' });
+      // 棚顶红条
+      panelY(r, wx + 0.35, wy + 1.0, 1.0, 0, 2.62, 3.0, 0.16, '#C9483A');
     }
-    r.box(wx + 0.35, wy + 1.0, 2.46, 3.0, 2.0, 0.26, '#D9DDDF', { outline: '#9AA2A6' });
-    // 棚顶红条
-    panelY(r, wx + 0.35, wy + 1.0, 1.0, 0, 2.62, 3.0, 0.16, '#C9483A');
 
-    // 加油机
+    // 加油机：两台 / 四台
     r.box(wx - 0.25, wy + 0.55, 0.16, 0.4, 0.32, 0.9, '#E2E6E8', { outline: '#9AA2A6' });
     r.box(wx + 0.35, wy + 0.55, 0.16, 0.4, 0.32, 0.9, '#E2E6E8', { outline: '#9AA2A6' });
+    if (V === 0 || V === 3) {
+      r.box(wx - 0.25, wy + 1.35, 0.16, 0.4, 0.32, 0.9, '#DDE1E4', { outline: '#9AA2A6' });
+      r.box(wx + 0.35, wy + 1.35, 0.16, 0.4, 0.32, 0.9, '#DDE1E4', { outline: '#9AA2A6' });
+    }
+    // 加油机输油管 + 油枪软管 + 防撞柱
+    pipeRun(r, wx + 0.05, wy + 0.62, 0.18, wx + 2.4, wy + 0.72, 0.12, '#9AA0A2', 1.8, 3);
+    r.cylinder(wx + 2.4, wy + 0.72, 0.1, 0.24, 0.05, '#7E8284');
+    r.cylinder(wx + 2.4, wy + 0.72, 0.15, 0.09, 0.08, '#8E9294');
+    cableLine(r, wx - 0.25, wy + 0.72, 0.9, wx - 0.02, wy + 0.98, 0.42, 0.14, '#2E3234', 1.3);
+    cableLine(r, wx + 0.35, wy + 0.72, 0.9, wx + 0.12, wy + 0.98, 0.42, 0.14, '#2E3234', 1.3);
+    for (const u of [-0.62, 0.72]) {
+      r.cylinder(wx + u, wy + 0.72, 0.16, 0.09, 0.52, '#C8A03A');
+      r.cylinder(wx + u, wy + 0.72, 0.68, 0.115, 0.05, '#A8812A');
+    }
+
+    // 停加油机旁的车（部分实例）
+    if (V === 2 || V === 4) {
+      r.obox(wx + 0.15, wy + 1.5, 0.16, 2.0, 1.05, 0.55, 0.12, '#8C5A4A',
+        { outline: '#5E3A2E', outlineWidth: 1 });
+      r.obox(wx + 0.15, wy + 1.5, 0.71, 1.1, 0.95, 0.36, 0.12, '#9AA2A6',
+        { outline: '#6E7478', outlineWidth: 0.9 });
+    }
 
     // 立式招牌（夜里发光）
     r.box(wx + 2.15, wy + 1.85, 0.16, 0.16, 0.16, 2.55, '#8C9296',
@@ -772,13 +1401,24 @@ const RENDERERS = {
 
     // 警示条 + 道具
     r.warningStripes(wx - 0.25 + 0.2, wy + 0.55, 0.6, 0.32, 0.14, 1, 0);
-    r.barrel(wx + 1.75, wy + 0.5, 0, '#8C5A3C');
-    r.tires(wx + 1.75, wy - 0.2, 0, 2);
+    r.barrel(wx + 1.75, wy + 0.5, 0, V % 2 ? '#8C5A3C' : '#B8622E');
+    r.tires(wx + 1.75, wy - 0.2, 0, 1 + (V % 3));
+    // 漏油污渍
+    if (V === 0 || V === 3) {
+      const op = r.worldToScreen(wx + 0.05, wy + 0.95, 0.02);
+      r.ctx.save();
+      r.ctx.fillStyle = 'rgba(44,36,26,0.3)';
+      r.ctx.beginPath();
+      r.ctx.ellipse(op.x, op.y, 20 * r.camZoom, 9 * r.camZoom, 0, 0, Math.PI * 2);
+      r.ctx.fill();
+      r.ctx.restore();
+    }
   },
 
   // ---------- 飞机机身残骸 ----------
   plane(r, wx, wy, hsx, hsy) {
     const ang = 0.52;
+    const V = this.variant;
     const c = Math.cos(ang), s = Math.sin(ang);
     const C = (u, v) => ({ x: wx + u * c - v * s, y: wy + u * s + v * c });
     const P = (u, v, z) => r.localPoint(wx, wy, ang, u, v, z);
@@ -832,20 +1472,64 @@ const RENDERERS = {
     r.poly([P(1.95, -0.55, 0.3), P(3.0, -0.1, 0.28), P(1.95, 0.55, 0.3)], '#B4BCC0',
       { stroke: '#7E888C', lineWidth: 1.1 });
 
-    // 尾翼
-    r.poly([P(-1.9, 0, 1.2), P(-1.9, 0, 2.3), P(-2.7, 0, 1.95), P(-2.7, 0, 1.1)],
+    // 尾翼（根部压在机身后段顶面上，向后悬出）
+    r.poly([P(-1.55, 0, 1.19), P(-1.55, 0, 2.3), P(-2.4, 0, 1.95), P(-2.4, 0, 1.12)],
       '#C8CFD3', { stroke: '#8A9296', lineWidth: 1.1 });
 
     // 破损焦痕
     r.poly([P(0.2, -0.57, 0.4), P(0.9, -0.57, 0.4), P(0.9, -0.57, 0.75), P(0.2, -0.57, 0.75)],
       'rgba(60,40,28,0.45)');
 
+    // 每架残骸的破坏方式不同
+    if (V === 1 || V === 4) {
+      // 发动机短舱脱落在地
+      const e = C(1.0, -2.3);
+      r.obox(e.x, e.y, 0.14, 0.95, 0.85, 0.8, ang + 0.4, '#9AA2A6',
+        { outline: '#6E777C', outlineWidth: 1.1 });
+      r.poly([P(0.55, -1.6, 0.6), P(0.95, -1.5, 0.62), P(0.9, -1.35, 0.9), P(0.6, -1.42, 0.86)],
+        'rgba(46,52,56,0.55)');
+    } else if (V === 2 || V === 5) {
+      // 货舱门炸开 + 散落行李
+      r.poly([P(-0.4, -0.58, 0.28), P(0.5, -0.58, 0.28), P(0.5, -0.58, 0.62), P(-0.4, -0.58, 0.62)],
+        '#1E1A16');
+      for (let i = 0; i < 4; i++) {
+        const bx = C(-0.2 - i * 0.4, -1.3 - (i % 2) * 0.35);
+        r.box(bx.x, bx.y, 0.16, 0.32, 0.24, 0.2, i % 2 ? '#6E5A44' : '#8A6E4C',
+          { outline: '#4A3A28', outlineWidth: 0.8 });
+      }
+    } else if (V === 3) {
+      // 尾段断裂，蒙皮翻卷
+      r.poly([P(-1.95, -0.56, 0.3), P(-1.95, -0.56, 1.15), P(-2.5, -0.9, 1.0), P(-2.3, -1.1, 0.4)],
+        '#AEB6BA', { stroke: '#7E888C', lineWidth: 1 });
+    }
+
+    // 机身腹部液压管与电缆束（沿机身纵向，带卡箍）
+    const lp = (u, v, z) => { const q = C(u, v); return [q.x, q.y, z]; };
+    const belly = [-1.8, -0.95, -0.1, 0.75, 1.6];
+    for (let i = 0; i < belly.length - 1; i++) {
+      r.wline(0, 0, 0, lp(belly[i], 0.5, 0.245), lp(belly[i + 1], 0.5, 0.245), '#4A4642', 1.6, 0.9);
+      r.wline(0, 0, 0, lp(belly[i], 0.41, 0.275), lp(belly[i + 1], 0.41, 0.275), '#6E6250', 1.3, 0.85);
+    }
+    for (let i = 0; i < belly.length; i++) {
+      r.wline(0, 0, 0, lp(belly[i], 0.55, 0.22), lp(belly[i], 0.37, 0.28), '#7A7E80', 1.2, 0.85);
+    }
+    // 机翼检修踏板
+    for (let i = 0; i < 3; i++) {
+      const wp = C(0.1, -1.68 - i * 0.34);
+      r.box(wp.x, wp.y, 0.39, 0.36, 0.26, 0.05, '#7E868A',
+        { outline: '#5A6266', outlineWidth: 0.7, shadowAO: false });
+    }
+    // 断口垂下的液压软管（挂在腹部下方）
+    cableLine(r, C(0.55, 0.5).x, C(0.55, 0.5).y, 0.3, C(0.9, 0.62).x, C(0.9, 0.62).y, 0.05,
+      0.06, '#3A3834', 1.5);
+
     r.crate(wx + 2.2, wy + 1.6, 0.16, 0.42);
-    r.tires(wx - 2.3, wy + 1.4, 0, 2);
+    r.tires(wx - 2.3, wy + 1.4, 0, 1 + (V % 3));
   },
 
   // ---------- 高铁车厢 ----------
   rail(r, wx, wy, hsx, hsy) {
+    const V = this.variant;
     // 车体
     r.box(wx, wy, 0.28, this.sx, this.sy, 1.9, '#B7C0C6', { outline: '#7E888E' });
     // 蓝色腰线
@@ -858,29 +1542,103 @@ const RENDERERS = {
     for (let i = -1; i <= 1; i++) {
       windowX(r, wx, wy, hsx, i * 0.8, 1.18, 0.5, 0.4);
     }
+    // 车厢门：有的敞开、有的变形（开在靠车端的长侧墙上）
+    if (V === 2 || V === 5) {
+      panelY(r, wx, wy, hsy + 0.002, -1.6, 0.28, 0.86, 1.75, '#1E2428');
+      r.wline(wx, wy, 0, [-1.6 - 0.47, hsy + 0.05, 0.3], [-1.6 - 0.54, hsy + 0.05, 1.9],
+        'rgba(120,130,136,0.85)', 2.4);
+    } else {
+      panelY(r, wx, wy, hsy + 0.002, -1.6, 0.28, 0.8, 1.7, '#8A9298');
+      panelY(r, wx, wy, hsy + 0.006, -1.6, 0.28, 0.62, 0.9, 'rgba(62,110,150,0.55)');
+    }
     // 车顶
     r.box(wx, wy, 2.18, this.sx - 0.1, this.sy - 0.1, 0.2, '#9AA3A9', { outline: '#6E777C' });
-    // 受电弓
-    r.wline(wx, wy, 0, [0, -0.6, 2.38], [0, 0.2, 2.9], '#6E777C', 2);
-    r.wline(wx, wy, 0, [0, 0.2, 2.9], [0, -0.3, 2.95], '#6E777C', 2);
+    // 受电弓：升起 / 折断 / 无
+    if (V === 0 || V === 3) {
+      r.wline(wx, wy, 0, [0, -0.6, 2.38], [0, 0.2, 2.9], '#6E777C', 2);
+      r.wline(wx, wy, 0, [0, 0.2, 2.9], [0, -0.3, 2.95], '#6E777C', 2);
+    } else if (V === 1 || V === 4) {
+      // 倒伏的受电弓
+      r.wline(wx, wy, 0, [0.2, -0.9, 2.38], [0.9, 0.6, 2.52], '#6E777C', 2);
+      r.wline(wx, wy, 0, [0.9, 0.6, 2.52], [0.4, 1.0, 2.4], '#6E777C', 1.6);
+    }
+    // 车顶空调 / 通风器
+    if (V % 2 === 0) {
+      r.box(wx - 1.3, wy, 2.38, 0.9, 0.7, 0.16, '#8A9296', { outline: '#5E6468', outlineWidth: 0.8 });
+      r.box(wx + 1.5, wy, 2.38, 0.7, 0.6, 0.14, '#8A9296', { outline: '#5E6468', outlineWidth: 0.8 });
+    }
     // 轮组
     for (let i = -1; i <= 1; i += 2) {
       r.cylinder(wx + i * 1.2, wy + hsy - 0.1, 0.02, 0.22, 0.18, '#3A3A3A');
     }
+    // 车底设备箱：制动柜 / 蓄电池箱 / 变流器，尺寸各不相同
+    r.box(wx - 1.62, wy + hsy * 0.34, 0.05, 1.02, 0.6, 0.34, '#5C6466',
+      { outline: '#3A4042', outlineWidth: 0.9, shadowAO: false });
+    r.box(wx + 0.42, wy + hsy * 0.5, 0.05, 0.74, 0.48, 0.26, '#6E7678',
+      { outline: '#42484A', outlineWidth: 0.9, shadowAO: false });
+    r.box(wx + 1.85, wy + hsy * 0.3, 0.05, 0.58, 0.44, 0.3, '#545C5E',
+      { outline: '#363C3E', outlineWidth: 0.9, shadowAO: false });
+    // 车底走线槽与制动风管
+    pipeRun(r, wx - hsx + 0.22, wy + hsy * 0.64, 0.19, wx + hsx - 0.22, wy + hsy * 0.64, 0.19,
+      '#767C7E', 1.6, 6);
+    pipeRun(r, wx - hsx + 0.22, wy + hsy * 0.16, 0.15, wx + hsx - 0.22, wy + hsy * 0.16, 0.15,
+      '#8A7260', 1.4, 5);
+    // 车侧裙板与检修盖板
+    panelY(r, wx, wy, hsy + 0.004, 1.45, 0.32, 0.92, 0.3, '#9AA3A9', '#6E777C');
+    panelY(r, wx, wy, hsy + 0.004, -2.15, 0.32, 0.68, 0.27, '#9AA3A9', '#6E777C');
+    claddingY(r, wx, wy, hsy + 0.004, hsx - 0.1, 0.4, 0.62, 0.22, 'rgba(66,74,78,0.32)');
+    // 车门两级踏步与侧扶手
+    r.box(wx - 1.6, wy + hsy + 0.16, 0.02, 0.88, 0.34, 0.15, '#8A9298',
+      { outline: '#5E6468', outlineWidth: 0.8, shadowAO: false });
+    r.box(wx - 1.6, wy + hsy + 0.3, 0.02, 0.8, 0.26, 0.1, '#7E868C',
+      { outline: '#545A5E', outlineWidth: 0.8, shadowAO: false });
+    r.wline(wx, wy, 0, [-1.6 - 0.44, hsy + 0.34, 0.3], [-1.6 - 0.44, hsy + 0.34, 2.02], '#6E777C', 1.6, 0.9);
+    r.wline(wx, wy, 0, [-1.6 + 0.44, hsy + 0.34, 0.3], [-1.6 + 0.44, hsy + 0.34, 2.02], '#6E777C', 1.6, 0.9);
+    // 车端车钩与总风管
+    r.box(wx + hsx + 0.12, wy, 0.3, 0.24, 0.48, 0.2, '#4E5658',
+      { outline: '#2E3638', outlineWidth: 1, shadowAO: false });
+    pipeRun(r, wx + hsx + 0.02, wy + 0.28, 0.52, wx + hsx + 0.34, wy + 1.0, 0.34, '#3A3A38', 1.6, 0);
+    pipeRun(r, wx + hsx + 0.02, wy - 0.28, 0.52, wx + hsx + 0.34, wy - 0.98, 0.34, '#3A3A38', 1.4, 0);
+    // 车顶高压电缆槽 + 受电弓基座线缆
+    r.box(wx, wy - 0.7, 2.38, this.sx - 0.8, 0.16, 0.1, '#6E7678',
+      { outline: '#4A5052', outlineWidth: 0.7, shadowAO: false });
+    cableLine(r, wx - 1.6, wy - 0.7, 2.46, wx + 1.75, wy - 0.7, 2.46, 0.06, '#3E3E3C', 1.5);
+    cableLine(r, wx - 0.02, wy - 0.7, 2.46, wx - 0.02, wy + 0.2, 2.88, 0.04, '#4A4A48', 1.6);
   },
 
   // ---------- 农具棚 ----------
   shed(r, wx, wy, hsx, hsy) {
+    const V = this.variant;
     r.box(wx, wy, 0.16, this.sx, this.sy, 1.5, '#9A7A55', { outline: '#75593C' });
     claddingY(r, wx, wy, hsy, hsx, 0.16, 1.66, 0.3, '#75593C');
     // 敞开式门洞
     panelY(r, wx, wy, hsy + 0.002, 0, 0.16, 1.5, 1.2, '#2C2119');
     r.roofGable(wx, wy, 1.66, this.sx, this.sy, 0.68, PALETTE.roofRust,
       { overhang: 0.24, corrugationCount: 6 });
-    // 棚内拖拉机剪影
-    r.box(wx + 0.1, wy, 0.16, 0.9, 0.6, 0.45, '#C9483A', { outline: '#8E2F24', shadowAO: false });
-    r.box(wx + 0.1, wy, 0.55, 0.5, 0.45, 0.4, '#3A3A3A', { outline: '#22201C', shadowAO: false });
-    r.tires(wx - 0.55, wy + 0.05, 0.16, 2);
+    // 棚内停放的东西：拖拉机 / 拖车 / 空棚
+    if (V === 1 || V === 4) {
+      // 挂车 + 犁具
+      r.box(wx + 0.05, wy, 0.16, 1.1, 0.55, 0.3, '#6E7A52', { outline: '#3A422C', shadowAO: false });
+      r.wline(wx, wy, 0.16, [-0.5, 0.25, 0.4], [0.6, 0.2, 0.42], '#5E6468', 1.8);
+      r.tires(wx - 0.9, wy + 0.1, 0.16, 2);
+    } else if (V === 2 || V === 5) {
+      // 空棚：只有散落的农具
+      r.wline(wx, wy, 0.16, [-0.4, 0.2, 0], [-0.2, 0.3, 1.1], '#7A5A3E', 1.6);
+      r.box(wx + 0.3, wy - 0.1, 0.16, 0.5, 0.4, 0.3, '#8A6E48',
+        { outline: '#5E4A2E', outlineWidth: 0.9 });
+    } else {
+      // 棚内拖拉机剪影
+      r.box(wx + 0.1, wy, 0.16, 0.9, 0.6, 0.45, '#C9483A', { outline: '#8E2F24', shadowAO: false });
+      r.box(wx + 0.1, wy, 0.55, 0.5, 0.45, 0.4, '#3A3A3A', { outline: '#22201C', shadowAO: false });
+      r.tires(wx - 0.55, wy + 0.05, 0.16, 2);
+    }
+    // 侧接草料棚
+    if (V === 0 || V === 3) {
+      r.box(wx + hsx + 0.75, wy + 0.1, 0, 1.3, 1.4, 1.1, '#A88E66',
+        { outline: '#775E3E', outlineWidth: 1 });
+      r.wline(wx, wy, 1.1, [hsx + 0.12, -0.6, 0.1], [hsx + 1.4, -0.6, 0.16], '#8E7450', 2.2);
+      r.crate(wx + hsx + 0.7, wy - 0.35, 0, 0.4);
+    }
     r.barrel(wx + hsx + 0.25, wy, 0, '#5E7A86');
   }
 };
@@ -963,6 +1721,8 @@ RENDERERS.supermarket = RENDERERS.warehouse;
 RENDERERS['airplane_fuselage'] = RENDERERS.plane;
 RENDERERS['highspeed_rail'] = RENDERERS.rail;
 RENDERERS.tractor = RENDERERS.shed;
+// 加油站用专用造型：便利小店 + 加油棚 + 加油机 + 立式招牌
+RENDERERS.gas_station = RENDERERS.gas;
 
 // ============================================================
 // 新增建筑渲染器：复用旧渲染器，再叠加能一眼认出的标识
@@ -988,6 +1748,13 @@ RENDERERS.clinic = function (r, wx, wy, hsx, hsy) {
   ctx.fillRect(p.x - 8 * z, p.y - 2.6 * z, 16 * z, 5.2 * z);
   ctx.restore();
   if (r.nightK > 0.25) r.windowGlow(wx + hsx * 0.15, wy - hsy, this.height + 0.42, 0.8);
+  // 入口坡道扶手
+  railLine(r, wx - 0.8, wy + hsy + 0.55, wx + 0.55, wy + hsy + 0.55, 0.16, 0.42, '#7E8C94', 0.55);
+  // 外挂空调机组
+  if (frontShown(r)) r.acUnit(wx + hsx * 0.55, wy + hsy + 0.28, 0, 0.32);
+  // 灯箱供电电缆
+  cableLine(r, wx + hsx * 0.15, wy - hsy - 0.05, this.height + 0.26,
+    wx + hsx * 0.5, wy - hsy + 0.6, this.height - 0.06, 0.08, '#2A2E30', 1.2);
 };
 
 // 沙埋服务区：路边餐厅 + 半埋沙堆 + 歪倒招牌
@@ -1021,6 +1788,18 @@ RENDERERS.rest_stop = function (r, wx, wy, hsx, hsy) {
     ctx.fillText('服务区', 0, -5 * z);
     ctx.restore();
   }
+  // 被沙埋的车道木桩护栏
+  for (let i = 0; i < 4; i++) {
+    r.wline(0, 0, 0, [wx - hsx + 0.4 + i * 0.88, wy + hsy + 1.55, 0.02],
+      [wx - hsx + 0.4 + i * 0.88, wy + hsy + 1.55, 0.56], '#6E5A3E', 1.6);
+  }
+  r.wline(0, 0, 0, [wx - hsx + 0.4, wy + hsy + 1.55, 0.5],
+    [wx + hsx - 0.24, wy + hsy + 1.55, 0.5], '#7A6442', 1.2, 0.9);
+  // 招牌立柱斜撑 + 供电电缆
+  r.wline(0, 0, 0, [wx + hsx + 0.5, wy + hsy - 0.02, 0.16],
+    [wx + hsx + 0.5, wy + hsy - 0.2, 0.95], '#5E5040', 1.6);
+  cableLine(r, wx + hsx + 0.5, wy + hsy - 0.2, 1.32, wx + hsx - 0.32, wy + hsy + 0.1, 0.9,
+    0.18, '#2A2E30', 1.2);
 };
 
 // 农药仓库：仓库 + 绿色药剂桶 + 警示三角
@@ -1047,6 +1826,15 @@ RENDERERS.pesticide_depot = function (r, wx, wy, hsx, hsy) {
     ctx.fillText('☠', 0, 1 * z);
     ctx.restore();
   }
+  // 药剂桶区的围栏 + 集液沟
+  railLine(r, wx + hsx - 1.55, wy + hsy + 0.8, wx + hsx - 0.05, wy + hsy + 0.8, 0.16, 0.45, '#8A7A4E', 0.5);
+  railLine(r, wx + hsx - 1.55, wy + hsy - 0.05, wx + hsx - 1.55, wy + hsy + 0.8, 0.16, 0.45, '#8A7A4E', 0.5);
+  r.box(wx + hsx - 0.8, wy + hsy + 0.6, 0.02, 1.5, 0.12, 0.06, '#5E6658',
+    { shadowAO: false, rim: false, outline: '#3E463A', outlineWidth: 0.5 });
+  // 从仓库接出的加药管
+  pipeRun(r, wx + hsx - 0.15, wy + hsy, 0.95, wx + hsx - 0.72, wy + hsy + 0.5, 0.4,
+    '#5E7A46', 1.8, 1);
+  valveWheel(r, wx + hsx - 0.42, wy + hsy + 0.24, 0.7, '#4E7A3E');
 };
 
 // 输油管节点：农具棚外壳 + 地面输油管 + 阀门
@@ -1067,6 +1855,31 @@ RENDERERS.pipe_node = function (r, wx, wy, hsx, hsy) {
   ctx.arc(p.x, p.y, 6.5 * z, 0, Math.PI * 2);
   ctx.moveTo(p.x - 6.5 * z, p.y); ctx.lineTo(p.x + 6.5 * z, p.y);
   ctx.moveTo(p.x, p.y - 6.5 * z); ctx.lineTo(p.x, p.y + 6.5 * z);
+  ctx.stroke();
+  ctx.restore();
+  // 管道支墩
+  for (const u of [-hsx + 0.25, 0, hsx - 0.25]) {
+    r.wline(0, 0, 0, [wx + u, wy + hsy + 0.55, 0.02], [wx + u, wy + hsy + 0.55, 0.24],
+      '#6E6658', 2.6);
+  }
+  // 并行支管 + 端部法兰
+  pipeRun(r, wx - hsx - 0.55, wy + hsy + 0.78, 0.58, wx + hsx + 0.85, wy + hsy + 0.78, 0.58,
+    '#7A6A50', 1.6, 3);
+  r.wline(0, 0, 0, [wx - hsx - 0.57, wy + hsy + 0.55, 0.26], [wx - hsx - 0.57, wy + hsy + 0.55, 0.74],
+    '#5E4E3A', 3);
+  // 压力表
+  const gp = r.worldToScreen(wx + hsx * 0.45, wy + hsy + 0.55, 0.8);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(gp.x, gp.y, 3.4 * z, 0, Math.PI * 2);
+  ctx.fillStyle = '#E4DCC6';
+  ctx.fill();
+  ctx.strokeStyle = '#5E4E3A';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(gp.x, gp.y);
+  ctx.lineTo(gp.x + 1.8 * z, gp.y - 2 * z);
   ctx.stroke();
   ctx.restore();
 };
@@ -1096,6 +1909,22 @@ RENDERERS.fuel_cistern = function (r, wx, wy, hsx, hsy) {
   ctx.moveTo(p.x - 5 * z, p.y); ctx.lineTo(p.x + 5 * z, p.y - 4 * z);
   ctx.stroke();
   ctx.restore();
+  // 罐体呼吸立管 + 管帽
+  pipeRun(r, wx - hsx - 1.05, wy + hsy + 0.25, 0.74, wx - hsx - 1.05, wy + hsy + 0.25, 1.55,
+    '#8E8272', 2, 1);
+  r.cylinder(wx - hsx - 1.05, wy + hsy + 0.25, 1.55, 0.12, 0.09, '#6E6454');
+  r.cylinder(wx - hsx - 1.05, wy + hsy + 0.25, 1.64, 0.17, 0.05, '#565044');
+  // 罐体到加油机的地面输油管
+  pipeRun(r, wx - hsx - 0.1, wy + hsy + 0.6, 0.32, wx + 1.3, wy + hsy + 0.2, 0.32,
+    '#8E8272', 2, 2);
+  // 防溢围堰
+  r.box(wx - hsx - 1.9, wy + hsy + 0.75, 0.16, 2.7, 0.16, 0.18, '#A89A82',
+    { outline: '#6E6450', outlineWidth: 0.7, rim: false });
+  r.box(wx - hsx - 3.2, wy + hsy + 0.1, 0.16, 0.16, 1.4, 0.18, '#A89A82',
+    { outline: '#6E6450', outlineWidth: 0.7, rim: false });
+  // 手摇泵软管
+  cableLine(r, wx - hsx - 2.2, wy + hsy + 0.4, 0.82, wx - hsx - 2.75, wy + hsy + 0.95, 0.12,
+    0.16, '#3A3A38', 1.6);
 };
 
 // 校车残骸：黄色车身 + 黑腰线 + 破窗
@@ -1142,7 +1971,99 @@ RENDERERS.school_bus = function (r, wx, wy, hsx, hsy) {
   ctx.ellipse(hp.x, hp.y, 5 * z, 9 * z, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
+  // 车顶警示灯
+  for (const u of [-0.95, 0.95]) {
+    r.obox(wx + u, wy, 1.32, 0.16, 0.16, 0.13, ang, '#B8442E',
+      { outline: '#7A2A1E', outlineWidth: 0.6, shadowAO: false });
+  }
+  // 车顶通风格栅
+  r.obox(wx - 0.5, wy, 1.32, 0.66, 1.1, 0.05, ang, '#8E8A80',
+    { outline: '#605C54', outlineWidth: 0.6, shadowAO: false, rim: false });
+  for (let i = 0; i < 4; i++) {
+    const gu = -0.75 + i * 0.17;
+    r.wline(0, 0, 1.37, [ca * gu - sa * -0.5, sa * gu + ca * -0.5, 0],
+      [ca * gu - sa * 0.5, sa * gu + ca * 0.5, 0], 'rgba(70,68,62,0.6)', 1);
+  }
+  // 尾部排气管 + 车头后视镜支架
+  r.wline(0, 0, 0, [ca * -1.45 - sa * 0.9, sa * -1.45 + ca * 0.9, 0.3],
+    [ca * -1.45 - sa * 0.9, sa * -1.45 + ca * 0.9, 1.52], '#4E4A42', 2);
+  r.wline(0, 0, 0, [ca * 1.34 - sa * -0.98, sa * 1.34 + ca * -0.98, 1.0],
+    [ca * 1.5 - sa * -1.14, sa * 1.5 + ca * -1.14, 1.3], '#4E4A42', 1.4);
+  r.wline(0, 0, 0, [ca * 1.34 - sa * 0.98, sa * 1.34 + ca * 0.98, 1.0],
+    [ca * 1.5 - sa * 1.14, sa * 1.5 + ca * 1.14, 1.3], '#4E4A42', 1.4);
 };
+
+// ============================================================
+// 管路 / 栏杆 / 线缆通用小件（世界坐标，供各渲染器复用）
+// ============================================================
+
+// 沿世界线段的栏杆：立柱 + 上扶手 + 中横杆
+function railLine(r, x1, y1, x2, y2, z, h, color, postStep) {
+  const len = Math.hypot(x2 - x1, y2 - y1);
+  const n = Math.max(1, Math.round(len / (postStep || 0.55)));
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const px = x1 + (x2 - x1) * t, py = y1 + (y2 - y1) * t;
+    r.wline(0, 0, 0, [px, py, z], [px, py, z + h], color, 1.5, 0.9);
+  }
+  r.wline(0, 0, 0, [x1, y1, z + h], [x2, y2, z + h], color, 1.6, 0.92);
+  r.wline(0, 0, 0, [x1, y1, z + h * 0.52], [x2, y2, z + h * 0.52], color, 1.1, 0.8);
+}
+
+// 悬垂电缆：两端固定，中间下垂
+function cableLine(r, x1, y1, z1, x2, y2, z2, sag, color, w) {
+  const n = 6;
+  let px = x1, py = y1, pz = z1;
+  for (let i = 1; i <= n; i++) {
+    const t = i / n;
+    const nx = x1 + (x2 - x1) * t, ny = y1 + (y2 - y1) * t;
+    const nz = z1 + (z2 - z1) * t - Math.sin(Math.PI * t) * sag;
+    r.wline(0, 0, 0, [px, py, pz], [nx, ny, nz], color, w || 1.1, 0.9);
+    px = nx; py = ny; pz = nz;
+  }
+}
+
+// 管路：主管 + 若干道管箍
+function pipeRun(r, x1, y1, z1, x2, y2, z2, color, w, collars) {
+  r.wline(0, 0, 0, [x1, y1, z1], [x2, y2, z2], color, w || 2, 0.95);
+  const n = collars == null ? 2 : collars;
+  const dx = x2 - x1, dy = y2 - y1;
+  const dl = Math.hypot(dx, dy) || 1;
+  const ox = (-dy / dl) * 0.07, oy = (dx / dl) * 0.07;
+  for (let i = 1; i <= n; i++) {
+    const t = i / (n + 1);
+    const px = x1 + dx * t, py = y1 + dy * t, pz = z1 + (z2 - z1) * t;
+    r.wline(0, 0, 0, [px - ox, py - oy, pz], [px + ox, py + oy, pz], color, (w || 2) * 1.55, 0.9);
+  }
+}
+
+// 阀门手轮
+function valveWheel(r, x, y, z, color) {
+  const ctx = r.ctx, zz = r.camZoom;
+  const p = r.worldToScreen(x, y, z);
+  ctx.save();
+  ctx.strokeStyle = color || '#B84A3A';
+  ctx.lineWidth = Math.max(1, 1.5 * zz);
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, Math.max(1.8, 2.8 * zz), 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(p.x - 2.8 * zz, p.y); ctx.lineTo(p.x + 2.8 * zz, p.y);
+  ctx.moveTo(p.x, p.y - 2.8 * zz); ctx.lineTo(p.x, p.y + 2.8 * zz);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// 直爬梯：两根立杆 + 横档（沿 x 方向排布）
+function ladder(r, x, y, z0, z1, w, color) {
+  r.wline(0, 0, 0, [x, y, z0], [x, y, z1], color, 1.5, 0.9);
+  r.wline(0, 0, 0, [x + w, y, z0], [x + w, y, z1], color, 1.5, 0.9);
+  const n = Math.max(2, Math.round((z1 - z0) / 0.26));
+  for (let i = 1; i < n; i++) {
+    const zz = z0 + (z1 - z0) * (i / n);
+    r.wline(0, 0, 0, [x, y, zz], [x + w, y, zz], color, 1.1, 0.85);
+  }
+}
 
 // ============================================================
 // 第二批新增建筑渲染器（中难度：独立造型）
@@ -1160,14 +2081,28 @@ RENDERERS.water_tower = function (r, wx, wy, hsx, hsy) {
   // 横撑
   r.wline(wx, wy, 0.16, [-1.05, -0.55, 1.1], [1.05, -0.5, 1.1], '#5E584C', 2, 0.9);
   r.wline(wx, wy, 0.16, [1.05, -0.5, 1.7], [0.1, 0.85, 1.35], '#5E584C', 2, 0.9);
+  // 交叉斜撑
+  r.wline(wx, wy, 0.16, [-1.05, -0.55, 0.3], [1.05, -0.5, 1.05], '#57503F', 1.6, 0.85);
+  r.wline(wx, wy, 0.16, [1.05, -0.5, 0.3], [-1.05, -0.55, 1.05], '#57503F', 1.6, 0.85);
+  r.wline(wx, wy, 0.16, [1.05, -0.5, 1.1], [0.1, 0.85, 0.35], '#57503F', 1.5, 0.8);
+  // 完好的那条腿上的检修梯
+  ladder(r, wx + 1.16, wy - 0.62, 0.2, 2.4, 0.24, '#6A6152');
+
   // 倒下的罐体
   r.obox(wx + 0.55, wy + 0.75, 0.34, 2.5, 1.15, 1.05, 0.42, '#9A8E76',
     { outline: '#655C4A', outlineWidth: 1.2 });
   // 罐口
   r.obox(wx - 0.62, wy + 0.3, 0.44, 0.42, 1.05, 0.9, 0.42, '#8A7E66',
     { outline: '#5E564A', outlineWidth: 1 });
-  // 断裂的水管
+  // 断裂的水管 + 断口法兰
   r.wline(wx, wy, 0.2, [0.2, 0.2, 0.9], [-1.9, 1.45, 0.12], '#8E8270', 3, 0.9);
+  r.wline(wx, wy, 0.9, [-0.06, 0.26, 0], [0.02, 0.14, 0], '#5E564A', 4, 0.9);
+  // 另一根沿地支管 + 阀门
+  pipeRun(r, wx + 0.75, wy + 1.25, 0.2, wx + 2.35, wy + 0.95, 0.2, '#8E8270', 2.2, 2);
+  valveWheel(r, wx + 1.62, wy + 1.09, 0.42);
+  // 从折断腿上垂下来的钢缆
+  cableLine(r, wx - 1.05, wy - 0.55, 2.9, wx - 2.1, wy + 0.6, 0.16, 0.55,
+    'rgba(74,72,64,0.85)', 1.2);
   // 地上的积水
   const pp = r.worldToScreen(wx - 1.55, wy + 1.3, 0.04);
   ctx.save();
@@ -1206,6 +2141,15 @@ RENDERERS.supply_truck = function (r, wx, wy, hsx, hsy) {
       [ca * (0.0 + i * 0.4) - sa * -0.84, sa * (0.0 + i * 0.4) + ca * -0.84, 1.08],
       'rgba(40,48,30,0.35)', 1.2);
   }
+  // 篷布顶部横向绑带 + 排气管
+  for (const uu of [-0.45, 0.15, 0.75]) {
+    r.wline(wx, wy, 0.9,
+      [ca * uu - sa * -0.84, sa * uu + ca * -0.84, 1.98],
+      [ca * uu - sa * 0.84, sa * uu + ca * 0.84, 1.98],
+      'rgba(46,40,28,0.45)', 1.5);
+  }
+  r.wline(wx, wy, 0, [ca * -1.62 - sa * -0.78, sa * -1.62 + ca * -0.78, 0.46],
+    [ca * -1.62 - sa * -0.78, sa * -1.62 + ca * -0.78, 1.52], '#4E4A42', 2);
   // 车轮
   ctx.save();
   ctx.fillStyle = '#26241E';
@@ -1269,6 +2213,30 @@ RENDERERS.comms_tower = function (r, wx, wy, hsx, hsy) {
   }
   // 顶部天线锅
   r.dish(bx, by, 0.16 + h + 0.05, 0.75);
+  // 三向拉索 + 地锚
+  for (const g of [[-2.4, -1.6], [2.6, 0.5], [0.1, 2.6]]) {
+    cableLine(r, bx, by, 0.16 + h - 0.15, wx + g[0], wy + g[1], 0.16, 0.08, '#4A4E50', 1.1);
+    r.box(wx + g[0], wy + g[1], 0.16, 0.26, 0.26, 0.24, '#7A7466',
+      { outline: '#4E483C', outlineWidth: 0.7, shadowAO: false });
+  }
+  // 中部检修平台 + 护栏
+  const pz = 0.16 + h * 0.58;
+  const pk = base + (top - base) * 0.58 + 0.26;
+  r.box(bx, by, pz, pk * 2, pk * 2, 0.06, '#7E8488',
+    { outline: '#565C60', outlineWidth: 0.7, shadowAO: false });
+  railLine(r, bx - pk, by + pk, bx + pk, by + pk, pz + 0.06, 0.4, '#8A9094', 0.4);
+  railLine(r, bx + pk, by - pk, bx + pk, by + pk, pz + 0.06, 0.4, '#8A9094', 0.4);
+  // 沿塔角上行的馈线 + 卡箍
+  r.wline(0, 0, 0, [bx + base, by - base, 0.2], [bx + top, by - top, 0.16 + h],
+    '#2E3234', 1.5, 0.9);
+  for (let i = 1; i <= 8; i++) {
+    const t = i / 9;
+    const k = base + (top - base) * t;
+    r.box(bx + k, by - k, 0.16 + h * t, 0.09, 0.09, 0.05, '#3A3E40',
+      { shadowAO: false, rim: false });
+  }
+  // 设备房到塔基的电缆
+  cableLine(r, wx + 0.3, wy - 0.36, 0.9, bx - 0.5, by + 0.25, 0.22, 0.3, '#2E3234', 1.3);
   // 电缆
   r.wline(wx, wy, 0.2, [0.2, 0.15, 0.35], [0.2, 0.15, 0.95], '#2E3234', 1.6);
   // 航空警示灯
@@ -1311,6 +2279,15 @@ RENDERERS.drive_in = function (r, wx, wy, hsx, hsy) {
   // 放映窗（夜里透光）
   panelX(r, wx + 1.7, wy + 1.0, 0.5, 0.2, 0.5, 0.4, 0.3,
     r.darkK > 0.25 ? '#FFCB7D' : '#2E3436', '#1E2426');
+  // 银幕立柱斜撑
+  for (const u of [-1.5, 1.5]) {
+    r.wline(wx, wy, 0.16, [u, -0.95, 0.7], [u - 0.5, -0.1, 0.16], '#5E564A', 1.4, 0.85);
+    r.wline(wx, wy, 0.16, [u, -0.95, 0.7], [u + 0.5, -0.1, 0.16], '#5E564A', 1.4, 0.85);
+  }
+  // 放映室到银幕的地面电缆
+  cableLine(r, wx + 1.45, wy + 0.58, 0.2, wx + 0.55, wy - 0.72, 0.2, 0.05, '#2A2E30', 1.3);
+  // 场地围栏
+  railLine(r, wx - 2.5, wy + 2.1, wx + 2.5, wy + 2.1, 0.16, 0.45, '#7A7264', 0.85);
   // 散落的影厅座椅
   r.box(wx - 1.6, wy + 1.2, 0.16, 0.5, 0.44, 0.5, '#7A5A4A',
     { outline: '#4E362C', outlineWidth: 0.8 });
@@ -1362,6 +2339,15 @@ RENDERERS.rail_yard = function (r, wx, wy, hsx, hsy) {
   // 信号杆
   r.box(wx + 2.1, wy + 0.2, 0.16, 0.16, 0.16, 2.3, '#5E5A50',
     { outline: '#3A3832', outlineWidth: 0.8, shadowAO: false });
+  // 信号电缆沿地面接回轨道
+  cableLine(r, wx + 2.1, wy + 0.28, 2.1, wx + 2.5, wy + 1.55, 0.14, 0.3, '#2A2E30', 1.2);
+  // 沿线电缆槽
+  r.box(wx - 1.4, wy - 0.55, 0.02, 4.6, 0.16, 0.07, '#6E6658',
+    { shadowAO: false, rim: false, outline: '#4A4438', outlineWidth: 0.5 });
+  // 车顶走板 + 端部爬梯
+  r.box(wx - 0.25, wy + 0.97, 1.84, 2.6, 0.46, 0.05, '#6E5E4E',
+    { shadowAO: false, rim: false, outline: '#4A3E32', outlineWidth: 0.5 });
+  ladder(r, wx - 1.72, wy + 0.66, 0.24, 1.8, 0.2, '#6E5A45');
   const lp = r.worldToScreen(wx + 2.1, wy + 0.2, 2.45);
   ctx.save();
   ctx.fillStyle = '#B84238';
@@ -1401,11 +2387,30 @@ RENDERERS.solar_farm = function (r, wx, wy, hsx, hsy) {
       }
     }
   }
+  // 每排板下的汇流桥架
+  for (const v of rows) {
+    r.box(wx, wy + v + 0.4, 0.44, 4.4, 0.1, 0.07, '#8A8478',
+      { shadowAO: false, rim: false, outline: '#5E584C', outlineWidth: 0.5 });
+  }
+  // 组串电缆：桥架 → 逆变器
+  for (const v of rows) {
+    cableLine(r, wx + 2.0, wy + v + 0.44, 0.46, wx + 2.0, wy + 1.42, 0.28, 0.12, '#2A2E30', 1.2);
+  }
   // 逆变器柜
   r.box(wx + 2.0, wy + 1.55, 0.16, 0.8, 0.5, 1.0, '#B8B2A2',
     { outline: '#7A7468', outlineWidth: 1 });
   r.box(wx + 2.0, wy + 1.55, 1.16, 0.86, 0.56, 0.06, '#8E8878',
     { shadowAO: false, rim: false });
+  // 柜体散热格栅
+  for (let i = 0; i < 4; i++) {
+    r.wline(wx, wy, 0.34 + i * 0.13, [1.64, 1.81, 0], [2.36, 1.81, 0], 'rgba(70,74,70,0.55)', 1.1);
+  }
+  // 逆变器围栏
+  railLine(r, wx + 1.35, wy + 1.95, wx + 2.64, wy + 1.95, 0.16, 0.5, '#8A8478', 0.42);
+  railLine(r, wx + 2.64, wy + 1.2, wx + 2.64, wy + 1.95, 0.16, 0.5, '#8A8478', 0.42);
+  railLine(r, wx + 1.35, wy + 1.2, wx + 1.35, wy + 1.95, 0.16, 0.5, '#8A8478', 0.42);
+  // 柜体到电缆沟的线束
+  cableLine(r, wx + 2.24, wy + 1.3, 0.24, wx + 2.24, wy - 1.55, 0.1, 0.1, '#2A2E30', 1.3);
   // 电缆沟
   r.box(wx, wy - 1.6, 0.02, 4.6, 0.1, 0.05, '#6E6658',
     { shadowAO: false, rim: false, outline: '#4E4638', outlineWidth: 0.5 });
@@ -1432,6 +2437,14 @@ RENDERERS.wind_pump = function (r, wx, wy, hsx, hsy) {
     r.wline(wx - 0.6, wy - 0.2, zz, [k, k, 0], [-k, k, 0], '#7A7264', 1.2, 0.9);
     r.wline(wx - 0.6, wy - 0.2, zz, [-k, k, 0], [-k, -k, 0], '#7A7264', 1.2, 0.9);
   }
+  // 三向拉索 + 地锚
+  for (const g of [[-2.2, 1.4], [1.9, -1.3], [1.2, 2.4]]) {
+    cableLine(r, wx - 0.6, wy - 0.2, 0.6 + h, wx + g[0], wy + g[1], 0.16, 0.1, '#57534A', 1.1);
+    r.box(wx + g[0], wy + g[1], 0.16, 0.22, 0.22, 0.2, '#7A7264',
+      { outline: '#4E483E', outlineWidth: 0.6, shadowAO: false });
+  }
+  // 塔架爬梯
+  ladder(r, wx - 0.32, wy - 0.88, 0.5, 0.6 + h - 0.35, 0.22, '#7E7666');
   // 风轮
   const hubZ = 0.6 + h + 0.12;
   const hub = r.worldToScreen(wx - 0.6, wy - 0.2, hubZ);
@@ -1464,8 +2477,10 @@ RENDERERS.wind_pump = function (r, wx, wy, hsx, hsy) {
   r.box(wx + 1.25, wy + 1.55, 0.16, 1.6, 0.7, 0.42, '#8E8576', { outline: '#5E5648' });
   r.box(wx + 1.25, wy + 1.55, 0.5, 1.46, 0.58, 0.06, 'rgba(70,140,170,0.75)',
     { shadowAO: false, rim: false });
-  // 出水管
+  // 出水管 + 阀门 + 溢流管
   r.wline(wx, wy, 0.2, [0.2, 0, 0.5], [1.2, 1.25, 0.34], '#8E8576', 2, 0.9);
+  valveWheel(r, wx + 0.72, wy + 0.65, 0.44);
+  pipeRun(r, wx + 1.72, wy + 1.3, 0.28, wx + 2.05, wy + 1.85, 0.06, '#8E8576', 1.8, 1);
 };
 
 // 军事检查站：岗亭 + 沙袋 + 起落杆 + 瞭望塔
@@ -1496,17 +2511,32 @@ RENDERERS.checkpoint = function (r, wx, wy, hsx, hsy) {
   ctx.lineWidth = 1;
   ctx.strokeRect(0, -2.5 * z, 54 * z, 5 * z);
   ctx.restore();
+  // 起落杆配重 + 铰链
+  r.box(wx + 0.3, wy + 0.25, 0.5, 0.26, 0.26, 0.3, '#4E4A42',
+    { outline: '#2E2A24', outlineWidth: 0.8, shadowAO: false });
+  r.box(wx + 0.8, wy + 0.25, 0.98, 0.18, 0.18, 0.18, '#4E4A42',
+    { outline: '#2E2A24', outlineWidth: 0.7, shadowAO: false });
   // 瞭望塔
   const tx = wx + 1.55, ty = wy - 0.95;
   r.box(tx, ty, 0.16, 0.9, 0.9, 2.4, '#8E8676', { outline: '#5E5648' });
   r.box(tx, ty, 2.56, 1.2, 1.2, 0.8, '#9A9182', { outline: '#5E5648' });
   r.roofPyramid(tx, ty, 3.36, 1.45, 1.45, 0.6, '#6E7A6C', {});
-  // 探照灯
+  // 塔身爬梯
+  ladder(r, tx + 0.48, ty + 0.52, 0.2, 2.56, 0.22, '#6E6658');
+  // 探照灯与塔顶电缆
   r.box(tx - 0.45, ty + 0.55, 3.1, 0.28, 0.28, 0.22, '#4E4A40', { shadowAO: false });
-  // 铁丝网
+  cableLine(r, tx - 0.35, ty + 0.55, 3.1, wx - 1.0, wy - 0.34, 2.16, 0.35, '#2A2E30', 1.2);
+  // 岗亭屋顶护栏 + 落水管
+  railLine(r, wx - 1.78, wy - 1.28, wx - 0.22, wy - 1.28, 2.28, 0.4, '#7A7264', 0.5);
+  r.wline(wx, wy, 0.16, [-1.72, 0.1, 0], [-1.72, 0.1, 2.16], '#6E6658', 1.6);
+  // 岗亭侧面的进线管
+  pipeRun(r, wx - 1.72, wy - 0.2, 2.1, wx - 1.28, wy + 0.4, 1.7, '#7A7264', 1.8, 1);
+  // 铁丝网 + 顶部刺线
   for (let i = 0; i < 4; i++) {
     r.wline(wx, wy, 0.16, [-2.0 + i * 0.5, 1.55, 0], [-2.0 + i * 0.5, 1.55, 0.9], '#7A7468', 1.2, 0.8);
   }
+  r.wline(wx, wy, 0.16, [-2.0, 1.55, 0.9], [-0.5, 1.55, 0.9], '#8A8478', 1, 0.75);
+  r.wline(wx, wy, 0.16, [-2.0, 1.55, 1.0], [-0.5, 1.55, 1.0], 'rgba(150,150,140,0.55)', 1, 0.7);
 };
 
 // 混凝土搅拌站：双筒仓 + 主机房 + 斜输送带
@@ -1523,6 +2553,21 @@ RENDERERS.concrete_plant = function (r, wx, wy, hsx, hsy) {
   r.box(wx + 0.35, wy + 0.62, 0.16, 2.0, 1.7, 1.5, '#A8A292', { outline: '#6E6858' });
   r.roofFlat(wx + 0.35, wy + 0.62, 1.66, 2.2, 1.9, '#7E7A6C',
     { thickness: 0.1, parapetHeight: 0.12 });
+  // 筒仓顶检修栏杆 + 爬梯
+  for (const o of [[-1.45, -0.7], [-0.55, -0.95]]) {
+    railLine(r, wx + o[0] - 0.55, wy + o[1] + 0.62, wx + o[0] + 0.55, wy + o[1] + 0.62,
+      3.4, 0.38, '#9A9182', 0.45);
+    railLine(r, wx + o[0] + 0.55, wy + o[1] - 0.5, wx + o[0] + 0.55, wy + o[1] + 0.62,
+      3.4, 0.38, '#9A9182', 0.45);
+  }
+  ladder(r, wx - 0.86, wy - 0.78, 0.2, 3.3, 0.24, '#8A8474');
+  // 筒仓出料管 + 阀门
+  pipeRun(r, wx - 1.45, wy - 0.2, 0.62, wx - 0.62, wy + 0.32, 1.28, '#8E8A7C', 2.4, 2);
+  pipeRun(r, wx - 0.62, wy + 0.32, 1.28, wx + 0.1, wy + 0.5, 1.5, '#8E8A7C', 2.2, 1);
+  valveWheel(r, wx - 1.02, wy + 0.06, 0.94);
+  // 主机房屋顶护栏
+  railLine(r, wx - 0.68, wy + 1.52, wx + 1.38, wy + 1.52, 1.76, 0.4, '#7E7A6C', 0.52);
+  railLine(r, wx + 1.38, wy - 0.32, wx + 1.38, wy + 1.52, 1.76, 0.4, '#7E7A6C', 0.52);
   // 斜置输送带
   r.poly([
     r.worldToScreen(wx + 2.3, wy + 1.45, 0.3),
@@ -1532,6 +2577,18 @@ RENDERERS.concrete_plant = function (r, wx, wy, hsx, hsy) {
   ], '#5E5A50', { stroke: '#3E3A32', lineWidth: 1 });
   // 料斗
   r.box(wx + 2.15, wy + 1.32, 0.3, 1.0, 1.0, 0.9, '#8E8A7C', { outline: '#5A5648' });
+  // 输送带侧护栏（斜向立柱 + 扶手）
+  for (let i = 0; i <= 4; i++) {
+    const t = i / 4;
+    const px = 2.3 + (0.05 - 2.3) * t;
+    const py = 1.2 + (0.0 - 1.2) * t;
+    const pz = 0.34 + (3.05 - 0.34) * t;
+    r.wline(wx, wy, 0, [px, py, pz], [px, py, pz + 0.36], '#6E6A5E', 1.2, 0.85);
+  }
+  r.wline(wx, wy, 0, [2.3, 1.2, 0.7], [0.05, 0.0, 3.41], '#6E6A5E', 1.4, 0.85);
+  // 料斗电缆与气管
+  cableLine(r, wx + 2.5, wy + 1.05, 1.2, wx + 1.5, wy + 2.05, 0.3, 0.2, '#2A2E30', 1.2);
+  r.wline(wx, wy, 0.9, [2.5, 1.5, 0], [2.5, 1.75, 0.2], '#6E7478', 1.8);
   // 混凝土堆
   const cp = r.worldToScreen(wx + 1.9, wy + 2.0, 0.06);
   ctx.save();
@@ -1590,11 +2647,23 @@ RENDERERS.suspension_bridge = function (r, wx, wy, hsx, hsy) {
       r.wline(wx, wy, 3.25, [u, 0, -0.05], [u * 0.55, 0, -2.1], '#5E5A50', 1.1, 0.8);
     }
   }
-  // 桥面护栏
+  // 桥面护栏（两截各两侧）
   for (let i = 0; i < 5; i++) {
     r.wline(wx, wy, 1.3, [-2.9 + i * 0.36, 0.55, 0], [-2.9 + i * 0.36, 0.55, 0.5],
       '#6E685C', 1.4, 0.85);
   }
+  railLine(r, wx - 2.95, wy + 0.55, wx - 1.32, wy + 0.55, 1.3, 0.46, '#6E685C', 0.52);
+  railLine(r, wx - 2.95, wy - 0.55, wx - 1.32, wy - 0.55, 1.3, 0.46, '#6E685C', 0.52);
+  railLine(r, wx + 1.28, wy + 0.55, wx + 2.92, wy + 0.55, 1.3, 0.46, '#6E685C', 0.52);
+  railLine(r, wx + 1.28, wy - 0.55, wx + 2.92, wy - 0.55, 1.3, 0.46, '#6E685C', 0.52);
+  // 桥塔检修爬梯 + 平台
+  ladder(r, wx - 1.96, wy + 0.6, 0.2, 3.0, 0.22, '#6E6658');
+  r.box(wx + 1.72, wy, 2.62, 0.5, 0.9, 0.06, '#7E7868',
+    { outline: '#544E42', outlineWidth: 0.6, shadowAO: false });
+  railLine(r, wx + 1.48, wy + 0.42, wx + 1.96, wy + 0.42, 2.68, 0.4, '#7E7868', 0.3);
+  // 断口间垂落的电缆
+  cableLine(r, wx - 1.3, wy - 0.2, 1.44, wx + 1.25, wy - 0.2, 1.44, 0.6, '#2E3234', 1.3);
+  cableLine(r, wx - 1.3, wy + 0.3, 1.44, wx + 1.25, wy + 0.3, 1.44, 0.75, '#2E3234', 1.1);
 };
 
 // 地下军事地堡：半埋混凝土掩体 + 防爆门 + 潜望镜
@@ -1636,8 +2705,22 @@ RENDERERS.bunker = function (r, wx, wy, hsx, hsy) {
   r.box(wx - 1.2, wy - 0.75, 1.37, 0.16, 0.16, 0.55, '#4E5448',
     { outline: '#2E3428', outlineWidth: 0.7, shadowAO: false });
   r.wline(wx + 1.25, wy - 0.7, 1.37, [0, 0, 0], [0, 0, 1.5], '#5E6458', 1.4);
-  // 通风管
+  // 通风管 + 接出掩体的排气管
   r.cylinder(wx + 0.65, wy - 0.85, 1.37, 0.22, 0.4, '#7E8478');
+  pipeRun(r, wx + 0.65, wy - 0.68, 1.5, wx + 1.62, wy - 0.05, 0.5, '#7E8478', 2.2, 2);
+  // 天线拉索 + 馈线
+  cableLine(r, wx + 1.25, wy - 0.7, 2.87, wx - 0.35, wy - 1.55, 0.16, 0.1, '#4A4E50', 1.1);
+  cableLine(r, wx + 1.25, wy - 0.7, 2.87, wx + 2.45, wy - 0.1, 0.16, 0.1, '#4A4E50', 1.1);
+  cableLine(r, wx + 1.2, wy - 0.66, 1.4, wx + 0.42, wy + 0.3, 1.3, 0.12, '#2E3234', 1.2);
+  // 防爆门铰链 + 门闩
+  for (const hz of [0.34, 0.86]) {
+    r.box(wx - 0.68, wy + 0.65, hz, 0.12, 0.1, 0.1, '#2E342E',
+      { outline: '#1A201A', outlineWidth: 0.5, shadowAO: false });
+  }
+  r.box(wx + 0.6, wy + 0.65, 0.52, 0.16, 0.1, 0.1, '#D8C078',
+    { outline: '#8E7A3A', outlineWidth: 0.5, shadowAO: false });
+  // 入口坡道扶手
+  railLine(r, wx - 0.95, wy + 1.55, wx + 0.95, wy + 1.55, 0.42, 0.42, '#7E8478', 0.5);
   // 沙袋与拒马
   for (let i = 0; i < 4; i++) {
     r.box(wx - 2.0 + i * 0.44, wy + 1.15, 0.16, 0.42, 0.34, 0.26,
@@ -1667,6 +2750,18 @@ RENDERERS.refinery = function (r, wx, wy, hsx, hsy) {
   r.wline(wx, wy, 2.4, [-1.7, -0.8, 0], [-0.55, -1.05, 0], '#7E7466', 2.4, 0.9);
   r.wline(wx, wy, 1.4, [-0.55, -1.05, 0], [0.65, -0.85, 0], '#7E7466', 2.4, 0.9);
   r.wline(wx, wy, 0.5, [-1.7, -0.8, 0], [1.2, 0.4, 0], '#8E8474', 3, 0.9);
+  // 管廊：立柱 + 多层横管
+  for (let i = 0; i < 4; i++) {
+    r.wline(wx, wy, 0.16, [-2.1 + i * 1.0, 0.95, 0], [-2.1 + i * 1.0, 0.95, 1.15],
+      '#6E6658', 1.8, 0.9);
+    r.wline(wx, wy, 0.16, [-2.1 + i * 1.0, 0.95, 1.1], [-2.1 + i * 1.0, 1.15, 1.1],
+      '#6E6658', 1.4, 0.85);
+  }
+  pipeRun(r, wx - 2.1, wy + 0.95, 1.12, wx + 0.9, wy + 0.95, 1.12, '#8E8474', 2.6, 3);
+  pipeRun(r, wx - 2.1, wy + 0.78, 0.92, wx + 0.9, wy + 0.78, 0.92, '#7E7466', 2.2, 3);
+  // 主工艺管上的阀门
+  valveWheel(r, wx - 0.35, wy + 0.02, 0.56);
+  valveWheel(r, wx + 0.7, wy - 0.12, 0.56, '#4E7A8A');
   // 球形储罐
   r.sphere(wx + 1.85, wy + 0.15, 1.35, 0.85, '#B8B2A2');
   // 罐体支腿
@@ -1678,10 +2773,18 @@ RENDERERS.refinery = function (r, wx, wy, hsx, hsy) {
   r.box(wx + 0.5, wy + 1.15, 0.16, 2.2, 1.4, 1.5, '#9A9486', { outline: '#625C50' });
   r.roofFlat(wx + 0.5, wy + 1.15, 1.66, 2.4, 1.6, '#7A7466',
     { thickness: 0.1, parapetHeight: 0.1 });
+  // 主机房屋顶护栏
+  railLine(r, wx - 0.65, wy + 1.86, wx + 1.66, wy + 1.86, 1.76, 0.4, '#7A7466', 0.55);
+  railLine(r, wx + 1.66, wy + 0.42, wx + 1.66, wy + 1.86, 1.76, 0.4, '#7A7466', 0.5);
+  // 球罐爬梯
+  ladder(r, wx + 1.12, wy + 0.92, 0.2, 1.42, 0.22, '#6E6658');
   // 门窗
   panelX(r, wx + 0.5, wy + 1.15, 1.1, 0.4, 0.16, 0.55, 0.95, '#3A4038', '#242A24');
   // 火炬塔
   r.cylinder(wx + 2.35, wy - 0.9, 0.16, 0.16, 4.0, '#7E7868');
+  // 火炬塔拉索
+  cableLine(r, wx + 2.35, wy - 0.9, 4.1, wx + 1.42, wy + 0.78, 0.16, 0.1, '#4A4E50', 1.1);
+  cableLine(r, wx + 2.35, wy - 0.9, 4.1, wx + 3.35, wy - 0.15, 0.16, 0.1, '#4A4E50', 1.1);
   // 火炬火焰（夜间更亮）
   const fp = r.worldToScreen(wx + 2.35, wy - 0.9, 4.3);
   ctx.save();
@@ -1719,6 +2822,15 @@ RENDERERS.dam_gate = function (r, wx, wy, hsx, hsy) {
       '#6A6458', 1.3, 0.85);
   }
   r.wline(wx, wy, 3.31, [-2.7, -1.2, 0], [2.7, -1.2, 0], '#6A6458', 1.3, 0.85);
+  // 坝顶下游侧护栏 + 电缆槽
+  railLine(r, wx - 2.7, wy + 0.5, wx + 2.7, wy + 0.5, 2.76, 0.55, '#6A6458', 0.7);
+  r.box(wx, wy - 1.0, 2.76, 5.4, 0.14, 0.06, '#6E6858',
+    { shadowAO: false, rim: false, outline: '#4A4438', outlineWidth: 0.5 });
+  // 坝面检查爬梯
+  ladder(r, wx + 2.0, wy + 0.56, 0.3, 2.72, 0.24, '#6A6458');
+  // 启闭机液压管 + 控制电缆
+  pipeRun(r, wx - 2.2, wy + 0.62, 3.44, wx + 2.2, wy + 0.62, 3.44, '#7A7466', 1.8, 3);
+  cableLine(r, wx - 2.4, wy + 0.58, 3.36, wx + 2.4, wy + 0.58, 3.36, 0.22, '#2A2E30', 1.2);
   // 三个闸孔
   for (const u of [-1.6, 0, 1.6]) {
     // 闸孔

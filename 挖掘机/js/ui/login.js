@@ -428,7 +428,7 @@ class LoginFlow {
 
   resetAccountRuntime() {
     CONFIG.EXCAVATOR.CARRY_CAPACITY = 300;
-    this.ui = { showShelterPanel: false, showGarage: false, confirmRestart: false, showSettings: false };
+    this.ui = { showShelterPanel: false, showGarage: false, showModelPanel: false, confirmRestart: false, showSettings: false };
     this.devMode = false;
     this.editMode = false;
     if (this.input) this.input.editMode = false;
@@ -459,7 +459,7 @@ class LoginFlow {
     this.devMode = false;
     this.editMode = false;
     if (this.input) this.input.editMode = false;
-    this.ui = { showShelterPanel: false, showGarage: false, confirmRestart: false, showSettings: false };
+    this.ui = { showShelterPanel: false, showGarage: false, showModelPanel: false, confirmRestart: false, showSettings: false };
     this.login.mode = 'login';
     this.login.focus = null;
     this.login.error = '';

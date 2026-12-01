@@ -55,6 +55,7 @@ class RenderPipeline {
       if (this.ui.showSettings) this.drawSettings();
       if (this.ui.showShelterPanel) this.drawShelterPanel();
       if (this.ui.showGarage) this.drawGaragePanel();
+      if (this.ui.showModelPanel) this.drawModelPanel();
       if (this.ui.confirmRestart) this.drawRestartConfirm();
     }
   }
@@ -76,9 +77,12 @@ class RenderPipeline {
     r.applyLighting(0.016, this.litHoles(r));
     this.world.renderNightLights(r);
     this.world.renderWeather(r);
+    // 蓝天白云：高空云层压在光照之后，晴天时缓慢飘过海岛
+    if (this.world.renderClouds) this.world.renderClouds(r);
 
     // 世界锚定特效（布局编辑时不需要，避免挡住建筑）
     if (!this.editMode) {
+      if (this.world.excavator && this.world.excavator.renderWeapons) this.world.excavator.renderWeapons(r);
       this.drawParticles();
       this.drawMarkers();
       this.drawMoveTarget();

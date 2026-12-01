@@ -7,31 +7,35 @@
 // 玩家拖动建筑后，[{id,u,v}] 会存进抖音 Storage / localStorage，
 // 下次进游戏由 world.generateCamp() 自动套用。
 // ============================================================
-const STORAGE_KEY = 'moyu_camp_layout_v3';
+const STORAGE_KEY = 'moyu_camp_layout_v4';
 
 // 营地可用范围（world.generateCamp 用同一套数字）
-// 方形营地：44 × 22（屏幕上是 44×16.1 ≈ 22×32.2 的正方形）
+// 正方形营地：44 × 44（屏幕上是 44×44 的等距正方形）
 const CAMP_BOUNDS = {
   uMin: -5.0,
   uMax: 39.0,
-  V: 11.0,
+  V: 22.0,
   streetV: 2.8,     // 主街净空：建筑中心 |v| 必须大于它
   plazaU: 6.4       // 避难所前广场净空：建筑中心 u 必须大于它
 };
 
 // 默认布局（“恢复默认”用的也是这份）
-// 五排功能分区：工坊/仓库 → 宿舍/厨房 → 菜园/医疗 → 水塔/炼油 → 双哨塔守门
+// 三大功能区：工业区（左翼）→ 生活区（中轴）→ 军事区（右翼），双哨塔守门
 const DEFAULT_LAYOUT = [
-  { id: 'workshop',  name: '工坊',   u: 10.0, v: -7.6, w: 2.2, d: 1.7 },
-  { id: 'storage',   name: '仓库',   u: 10.0, v: 7.6,  w: 2.2, d: 1.7 },
-  { id: 'dorm',      name: '宿舍',   u: 17.0, v: -8.2, w: 2.2, d: 1.7 },
-  { id: 'kitchen',   name: '厨房',   u: 17.0, v: 8.2,  w: 2.2, d: 1.7 },
-  { id: 'garden',    name: '菜园',   u: 24.0, v: -8.2, w: 2.2, d: 1.7 },
-  { id: 'infirmary', name: '医疗站', u: 24.0, v: 8.2,  w: 2.2, d: 1.7 },
-  { id: 'water',     name: '水塔',   u: 31.0, v: -8.0, w: 2.2, d: 1.7 },
-  { id: 'refinery',  name: '炼油厂', u: 31.0, v: 8.0,  w: 2.2, d: 1.7 },
-  { id: 'guardL',    name: '左哨塔', u: 36.4, v: -8.6, w: 0.9, d: 0.9 },
-  { id: 'guardR',    name: '右哨塔', u: 36.4, v: 8.6,  w: 0.9, d: 0.9 }
+  { id: 'workshop',   name: '工坊',   u: 9.0,  v: -16.0, w: 2.2, d: 1.7 },
+  { id: 'storage',    name: '仓库',   u: 16.0, v: -16.0, w: 2.2, d: 1.7 },
+  { id: 'refinery',   name: '炼油厂', u: 23.0, v: -16.0, w: 2.2, d: 1.7 },
+  { id: 'garage',     name: '机修棚', u: 30.0, v: -16.0, w: 2.2, d: 1.7 },
+  { id: 'dorm',       name: '宿舍',   u: 9.0,  v: -6.4,  w: 2.2, d: 1.7 },
+  { id: 'kitchen',    name: '厨房',   u: 9.0,  v: 6.4,   w: 2.2, d: 1.7 },
+  { id: 'garden',     name: '菜园',   u: 17.0, v: -6.4,  w: 2.2, d: 1.7 },
+  { id: 'infirmary',  name: '医疗站', u: 17.0, v: 6.4,   w: 2.2, d: 1.7 },
+  { id: 'water',      name: '水塔',   u: 25.0, v: 6.4,   w: 2.2, d: 1.7 },
+  { id: 'armory',     name: '军械库', u: 9.0,  v: 16.0,  w: 2.2, d: 1.7 },
+  { id: 'barracks',   name: '兵营',   u: 17.0, v: 16.0,  w: 2.2, d: 1.7 },
+  { id: 'watchtower', name: '瞭望塔', u: 25.0, v: 16.0,  w: 0.9, d: 0.9 },
+  { id: 'guardL',     name: '左哨塔', u: 36.4, v: -5.2,  w: 0.9, d: 0.9 },
+  { id: 'guardR',     name: '右哨塔', u: 36.4, v: 5.2,   w: 0.9, d: 0.9 }
 ];
 
 function defaultOf(id) {
@@ -53,7 +57,7 @@ function validatePlacement(id, u, v, list) {
     for (const o of list) if (o.id === id) { w = o.w || w; d = o.d || d; break; }
   }
   const margin = w / 2 + 0.25;
-  if (u < b.uMin + margin) return '太靠山脚了';
+  if (u < b.uMin + margin) return '太靠后墙了';
   if (u > b.uMax - margin) return '挡到大门了';
   if (Math.abs(v) > b.V - margin) return '压到栅栏了';
   if (u < b.plazaU) return '避难所前广场要留空';

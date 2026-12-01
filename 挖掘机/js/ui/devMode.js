@@ -31,6 +31,8 @@ class DevMode {
     this.devMsg = '';
     if (this.devMode) {
       this.ui.showShelterPanel = false;
+      this.ui.showGarage = false;
+      this.ui.showModelPanel = false;
       this.ui.confirmRestart = false;
       for (const k in this.actions) this.actions[k] = false;
       this.devResetHistory();

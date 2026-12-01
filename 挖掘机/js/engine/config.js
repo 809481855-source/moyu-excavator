@@ -9,6 +9,12 @@ const CONFIG = {
   
   // 游戏速度
   TARGET_FPS: 60,
+
+  // 一个游戏日对应的现实秒数（昼夜流速：越大越慢）
+  DAY_LENGTH: 360,
+
+  // 恶劣天气开关：暂时关闭沙暴/雨/雷暴/酸雨/雪，只保留晴天
+  HARSH_WEATHER_OFF: true,
   
   // 资源类型
   RESOURCE: {

@@ -20,6 +20,9 @@ const MODULES = [
   'js/engine/renderer.js',
   'js/entities/building.js',
   'js/entities/excavator.js',
+  'js/entities/excavatorModels.js',
+  'js/entities/excavatorRig.js',
+  'js/entities/excavatorArt.js',
   'js/entities/zombie.js',
   'js/entities/npc.js',
   'js/entities/resource.js',
@@ -65,7 +68,7 @@ for (const mod of MODULES) {
     const lines = content.split('\n').length;
     console.log('  [ok] ' + mod + ' (' + lines + ' 行)');
   } else {
-    console.log('  [MISS] ' + mod);
+    throw new Error('缺少构建模块: ' + mod);
   }
 }
 
@@ -145,6 +148,10 @@ var SRC = ${srcJson};
 </html>`;
 
 fs.writeFileSync(OUT_HTML, template, 'utf-8');
+if (process.argv.includes('--publish')) {
+  fs.copyFileSync(OUT_HTML, path.join(PROJECT, '..', 'docs', 'index.html'));
+  console.log('     已同步 docs/index.html');
+}
 const kb = (fs.statSync(OUT_HTML).size / 1024).toFixed(1);
 console.log('\n[OK] 已重建 HTML bundle: ' + OUT_HTML + ' (' + kb + ' KB)');
 console.log('     模块数: ' + Object.keys(src).length);

@@ -16,7 +16,9 @@ class WorldRender {
     const isKind = (tx, ty) => {
       const row = this.tiles[ty];
       const tl = row && row[tx];
-      return !!(tl && tl.type === kind);
+      // 地图外就是海：海岸线只画在沙滩一侧，不会在岛外用一条直线把海切开
+      if (!tl) return kind === 'sea';
+      return tl.type === kind;
     };
 
     let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
@@ -27,6 +29,37 @@ class WorldRender {
     }
 
     ctx.save();
+    // 水面配色：海水更蓝、湖水偏青、泥地土黄
+    const LIQ = {
+      sea: {
+        g: ['#6FC4EC', '#2F8CC8', '#1B6099'],
+        glow: 'rgba(240,252,255,0.22)',
+        wave: 'rgba(255,255,255,0.24)',
+        edge: 'rgba(14,58,98,0.42)',
+        foam: 'rgba(255,255,255,0.78)',
+        waveStep: 27,
+        waveAmp: 7
+      },
+      water: {
+        g: ['#7FB6C8', '#5C9BB2', '#3E7A93'],
+        glow: 'rgba(226,246,252,0.20)',
+        wave: 'rgba(240,252,255,0.18)',
+        edge: 'rgba(32,70,88,0.40)',
+        foam: 'rgba(232,248,252,0.45)',
+        waveStep: 30,
+        waveAmp: 6
+      },
+      mud: {
+        g: ['#9A7B57', '#8A6C4A', '#7C6142'],
+        glow: 'rgba(226,200,160,0.12)',
+        wave: 'rgba(60,44,28,0.16)',
+        edge: 'rgba(70,52,32,0.30)',
+        foam: null,
+        waveStep: 0,
+        waveAmp: 0
+      }
+    };
+    const LI = LIQ[kind] || LIQ.water;
     // 1) 合并填充
     ctx.beginPath();
     for (let i = 0; i < pts.length; i += 4) {
@@ -37,11 +70,37 @@ class WorldRender {
       ctx.lineTo(x - HW - 2.5, y);
       ctx.closePath();
     }
-    if (kind === 'water') {
+    if (kind !== 'mud') {
+      if (kind === 'sea') {
+        // 近岸海水：与底层海洋用同一套屏幕渐变 + 同一套涌浪，海岸以内也不会有色块接缝
+        const g = ctx.createLinearGradient(0, 0, 0, r.height);
+        g.addColorStop(0, '#63BCE6');
+        g.addColorStop(0.42, '#2F8CC8');
+        g.addColorStop(1, '#1A5F9C');
+        ctx.fillStyle = g;
+        ctx.fill();
+        ctx.save();
+        ctx.clip();
+        this.paintSeaWaves(ctx, r, r.width, r.height);
+        // 近岸浅水：沿海岸线一圈更亮的青蓝色，沙滩入海更自然
+        for (let i = 0; i < pts.length; i += 4) {
+          const x = pts[i], y = pts[i + 1], tx = pts[i + 2], ty = pts[i + 3];
+          if (!isKind(tx + 1, ty)) { ctx.moveTo(x, y + HH); ctx.lineTo(x + HW, y); }
+          if (!isKind(tx - 1, ty)) { ctx.moveTo(x, y - HH); ctx.lineTo(x - HW, y); }
+          if (!isKind(tx, ty + 1)) { ctx.moveTo(x - HW, y); ctx.lineTo(x, y + HH); }
+          if (!isKind(tx, ty - 1)) { ctx.moveTo(x + HW, y); ctx.lineTo(x, y - HH); }
+        }
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(128,222,242,0.34)';
+        ctx.lineWidth = 13 * r.camZoom;
+        ctx.stroke();
+        ctx.restore();
+      } else {
       const g = ctx.createLinearGradient(0, minY - HH, 0, maxY + HH);
-      g.addColorStop(0, '#7FB6C8');
-      g.addColorStop(0.4, '#5C9BB2');
-      g.addColorStop(1, '#3E7A93');
+      g.addColorStop(0, LI.g[0]);
+      g.addColorStop(0.4, LI.g[1]);
+      g.addColorStop(1, LI.g[2]);
       ctx.fillStyle = g;
       ctx.fill();
       ctx.save();
@@ -49,26 +108,27 @@ class WorldRender {
       // 大尺度水面反光（屏幕空间，避免格子感）
       const sg = ctx.createRadialGradient(minX, (minY + maxY) / 2, 10,
         minX, (minY + maxY) / 2, Math.max(140, (maxX - minX) * 0.9));
-      sg.addColorStop(0, 'rgba(226,246,252,0.20)');
+      sg.addColorStop(0, LI.glow);
       sg.addColorStop(1, 'rgba(226,246,252,0)');
       ctx.fillStyle = sg;
       ctx.fillRect(minX - 20, minY - 20, maxX - minX + 40, maxY - minY + 40);
       // 波纹
       ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(240,252,255,0.18)';
+      ctx.strokeStyle = LI.wave;
       ctx.lineWidth = 2 * r.camZoom;
-      for (let y = minY - HH; y < maxY + HH; y += 30) {
-        const ph = Math.sin(t * 1.4 + y * 0.06) * 6;
+      for (let y = minY - HH; y < maxY + HH; y += LI.waveStep) {
+        const ph = Math.sin(t * 1.4 + y * 0.06) * LI.waveAmp;
         ctx.beginPath();
         ctx.moveTo(minX - HW, y + ph);
         ctx.quadraticCurveTo((minX + maxX) / 2, y + ph + 7, maxX + HW, y + ph);
         ctx.stroke();
       }
       ctx.restore();
+      }
     } else {
       const g = ctx.createLinearGradient(0, minY - HH, 0, maxY + HH);
-      g.addColorStop(0, '#9A7B57');
-      g.addColorStop(1, '#7C6142');
+      g.addColorStop(0, LI.g[0]);
+      g.addColorStop(1, LI.g[2]);
       ctx.fillStyle = g;
       ctx.fill();
       ctx.save();
@@ -101,15 +161,16 @@ class WorldRender {
     }
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    if (kind === 'water') {
-      ctx.strokeStyle = 'rgba(32,70,88,0.40)';
-      ctx.lineWidth = 3.2 * r.camZoom;
+    if (kind !== 'mud') {
+      // 深海：白浪花边更亮，读起来是海与沙滩的交界
+      ctx.strokeStyle = LI.edge;
+      ctx.lineWidth = (kind === 'sea' ? 3.6 : 3.2) * r.camZoom;
       ctx.stroke();
-      ctx.strokeStyle = 'rgba(232,248,252,0.45)';
-      ctx.lineWidth = 1.4 * r.camZoom;
+      ctx.strokeStyle = LI.foam;
+      ctx.lineWidth = (kind === 'sea' ? 1.8 : 1.4) * r.camZoom;
       ctx.stroke();
     } else {
-      ctx.strokeStyle = 'rgba(70,52,32,0.30)';
+      ctx.strokeStyle = LI.edge;
       ctx.lineWidth = 2.2 * r.camZoom;
       ctx.stroke();
     }
@@ -190,11 +251,11 @@ class WorldRender {
   // 地面大气层内容（烘焙到离屏贴图，或环境不支持时直接画）
   paintGroundAtmo(ctx, renderer, W, H) {
     const nk = renderer.nightK || 0;
-    // 远景沙尘霾（顶部渐隐，制造纵深）
+    // 远景海雾（顶部渐隐，制造纵深）——海岛用清爽的蓝白雾，不再是沙尘霾
     if (nk < 0.98) {
       const haze = ctx.createLinearGradient(0, 0, 0, H * 0.42);
-      haze.addColorStop(0, 'rgba(236,212,176,' + (0.14 * (1 - nk)) + ')');
-      haze.addColorStop(1, 'rgba(236,212,176,0)');
+      haze.addColorStop(0, 'rgba(206,236,250,' + (0.16 * (1 - nk)) + ')');
+      haze.addColorStop(1, 'rgba(206,236,250,0)');
       ctx.fillStyle = haze;
       ctx.fillRect(0, 0, W, H * 0.42);
     }
@@ -212,7 +273,7 @@ class WorldRender {
     const sunPow = 0.18 * (1 - nk);
     sunG.addColorStop(0, 'rgba(255,238,200,' + sunPow + ')');
     sunG.addColorStop(0.45, 'rgba(255,228,182,' + sunPow * 0.35 + ')');
-    sunG.addColorStop(1, 'rgba(110,72,36,' + (0.045 * (1 - nk) + 0.16 * nk) + ')');
+    sunG.addColorStop(1, 'rgba(86,118,146,' + (0.045 * (1 - nk) + 0.16 * nk) + ')');
     ctx.fillStyle = sunG;
     ctx.fillRect(0, 0, W, H);
   }
@@ -253,6 +314,53 @@ class WorldRender {
     }
     const ramp = this._ramp;
     const rampPick = (arr, v) => arr[Math.max(0, Math.min(47, Math.round(v * 47)))];
+
+    // ============ 海洋底层（整屏先铺满海水，岛外的部分就是蓝色大海） ============
+    const sea = ctx.createLinearGradient(0, 0, 0, H);
+    sea.addColorStop(0, '#63BCE6');
+    sea.addColorStop(0.42, '#2F8CC8');
+    sea.addColorStop(1, '#1A5F9C');
+    ctx.fillStyle = sea;
+    ctx.fillRect(0, 0, W, H);
+
+    // 海面涌浪：世界锁定，随镜头平移，不会像贴图一样黏在屏幕上
+    this.paintSeaWaves(ctx, renderer, W, H);
+
+    // 阳光在海面上的反光（夜间会被后处理压暗，不会刺眼）
+    {
+      const sp0 = renderer.celestialPos ? renderer.celestialPos() : { x: W * 0.5, y: H * 0.2 };
+      const gl = ctx.createRadialGradient(sp0.x, sp0.y, 0, sp0.x, sp0.y, Math.max(W, H) * 0.72);
+      gl.addColorStop(0, 'rgba(255,250,226,' + (0.20 * (1 - (renderer.nightK || 0))) + ')');
+      gl.addColorStop(0.5, 'rgba(226,246,255,0.06)');
+      gl.addColorStop(1, 'rgba(226,246,255,0)');
+      ctx.fillStyle = gl;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // 海面上的白云：岛外的海面才有，岛内会被地面盖住（陆地上只留云影，避免像雾）
+    {
+      const cl = this.cloudSprite(renderer, false);
+      const cd = this.cloudSprite(renderer, true);
+      if (cl && cd) {
+        const startLum = Math.max(0, 1 - (renderer.nightK || 0) * 1.45);
+        const windNow = renderer.wind == null ? 0.2 : renderer.wind;
+        this.drawClouds(ctx, W, H, t, windNow, startLum, 0.62, 0, cl, cd);
+      }
+    }
+
+    // ============ 岛内地面：裁剪到地图方形内，沙地基底 / 沙丘 / 风纹 ============
+    const c0 = renderer.worldToScreen(-halfW, -halfH, 0);
+    const c1 = renderer.worldToScreen(halfW, -halfH, 0);
+    const c2 = renderer.worldToScreen(halfW, halfH, 0);
+    const c3 = renderer.worldToScreen(-halfW, halfH, 0);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(c0.x, c0.y);
+    ctx.lineTo(c1.x, c1.y);
+    ctx.lineTo(c2.x, c2.y);
+    ctx.lineTo(c3.x, c3.y);
+    ctx.closePath();
+    ctx.clip();
 
     // ============ 连续沙地底层（整片铺满，彻底消除逐格拼接） ============
     const base = ctx.createLinearGradient(0, 0, 0, H);
@@ -339,6 +447,8 @@ class WorldRender {
       }
       ctx.restore();
     }
+    // 岛内地面裁剪结束（岛外始终是海）
+    ctx.restore();
 
     const x0 = Math.max(-halfW, Math.floor(camWorldX - viewRangeX));
     const x1 = Math.min(halfW, Math.floor(camWorldX + viewRangeX));
@@ -346,6 +456,9 @@ class WorldRender {
     const y1 = Math.min(halfH, Math.floor(camWorldY + viewRangeY));
 
     // 各类地表先收集，循环结束后按类型整片合并绘制（消除逐格菱形色块）
+    const seaPts = [];
+    const beachPts = [];
+    const wetBeachPts = [];
     const waterPts = [];
     const mudPts = [];
     const grassPts = [];
@@ -388,7 +501,19 @@ class WorldRender {
         const h1 = hash % 1000;
 
         let top;
-        if (tile.type === 'water') {
+        if (tile.type === 'sea') {
+          seaPts.push(sx, sy, tx, ty);
+        } else if (tile.type === 'beach') {
+          beachPts.push(sx, sy, tx, ty);
+          // 紧挨海水的沙滩打湿，颜色更深，海岸线更有层次
+          const nb = this.tiles[ty - 1] && this.tiles[ty - 1][tx];
+          const nb2 = this.tiles[ty + 1] && this.tiles[ty + 1][tx];
+          const nb3 = row[tx - 1], nb4 = row[tx + 1];
+          if ((nb && nb.type === 'sea') || (nb2 && nb2.type === 'sea') ||
+            (nb3 && nb3.type === 'sea') || (nb4 && nb4.type === 'sea')) {
+            wetBeachPts.push(sx, sy);
+          }
+        } else if (tile.type === 'water') {
           waterPts.push(sx, sy, tx, ty);
         } else if (tile.type === 'mud') {
           mudPts.push(sx, sy, tx, ty);
@@ -482,7 +607,36 @@ class WorldRender {
       }
     }
 
-    // ---------- 分区地表：泥土 / 砂砾 / 农田 / 草地 / 水泥 / 柏油 ----------
+    // ---------- 分区地表：沙滩 / 泥土 / 砂砾 / 农田 / 草地 / 水泥 / 柏油 ----------
+    this.drawTerrainPatch(renderer, beachPts, 'beach');
+    // 海滩细节：被浪打湿的沙 + 贝壳碎石点缀
+    if (wetBeachPts.length) {
+      ctx.beginPath();
+      for (let i = 0; i < wetBeachPts.length; i += 2) {
+        const x = wetBeachPts[i], y = wetBeachPts[i + 1];
+        ctx.moveTo(x, y - HH - 1.2);
+        ctx.lineTo(x + HW + 1.2, y);
+        ctx.lineTo(x, y + HH + 1.2);
+        ctx.lineTo(x - HW - 1.2, y);
+        ctx.closePath();
+      }
+      ctx.fillStyle = 'rgba(166,138,96,0.34)';
+      ctx.fill();
+    }
+    if (beachPts.length) {
+      const pebble = this.beachPebbleSprite(renderer);
+      if (pebble) {
+        for (let i = 0; i < beachPts.length; i += 4) {
+          const hs = ((beachPts[i + 2] * 73856093) ^ (beachPts[i + 3] * 196613)) >>> 0;
+          if (hs % 100 > 22) continue;
+          const x = beachPts[i] + (hs % 21) - 10;
+          const y = beachPts[i + 1] + ((hs >> 3) % 11) - 5;
+          const sc = 0.7 + ((hs >> 7) % 5) * 0.12;
+          const w = pebble.w * sc, h = pebble.h * sc;
+          ctx.drawImage(pebble.cv, x - w * 0.5, y - h * 0.5, w, h);
+        }
+      }
+    }
     this.drawTerrainPatch(renderer, dirtPts, 'dirt');
     this.drawTerrainPatch(renderer, gravelPts, 'gravel');
     this.drawTerrainPatch(renderer, fieldPts, 'field');
@@ -490,9 +644,15 @@ class WorldRender {
     this.drawTerrainPatch(renderer, concretePts, 'concrete');
     this.drawTerrainPatch(renderer, asphaltPts, 'asphalt');
 
-    // ---------- 水域 / 泥地：整片合并绘制 ----------
+    // ---------- 海水 / 水域 / 泥地：整片合并绘制 ----------
+    this.drawLiquid(ctx, renderer, seaPts, 'sea');
     this.drawLiquid(ctx, renderer, waterPts, 'water');
     this.drawLiquid(ctx, renderer, mudPts, 'mud');
+
+    // ---------- 挖掘机履带痕迹（压在土面上，60 秒内淡出） ----------
+    if (this.excavator && this.excavator.drawTrackMarks) {
+      this.excavator.drawTrackMarks(renderer);
+    }
 
     // ---------- 沙丘脊线（长弧线明暗，制造自然起伏） ----------
     ctx.save();
@@ -585,8 +745,7 @@ class WorldRender {
       ctx.restore();
     }
 
-    // ---------- 避难所背后：多层山脊 + 树线 ----------
-    this.renderMountains(renderer);
+    // ---------- 营地与分区地表（营地后方的山体已去掉，海岛四周开阔） ----------
     this.renderWastelandRoads(renderer);
     this.renderRegionGround(renderer);
     this.renderCampGround(renderer);
@@ -1155,9 +1314,142 @@ class WorldRender {
 
     ctx.restore();
   }
-  
+
   // ============================================================
-  // 分区地表贴片：草地 / 农田 / 水泥 / 柏油 / 砂砾 / 泥土
+  // 海面涌浪：底层海洋与岛内近岸海面共用同一套笔触，保证质感连成一片
+  // ============================================================
+  paintSeaWaves(ctx, r, W, H) {
+    const t = r.time != null ? r.time : Date.now() * 0.001;
+    const zoom = r.camZoom || 1;
+    const HH = TILE_H / 2 * zoom;
+    const HW = TILE_W / 2 * zoom;
+    const camU = (r.camY || 0) / (TILE_H / 2);
+    const camV = (r.camX || 0) / (TILE_W / 2);
+    const camWorldY = (camU - camV) / 2;
+    const camWorldX = (camU + camV) / 2;
+    const rowH = 104;
+    const anchorY = ((camWorldY * HH) % rowH + rowH) % rowH - rowH;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 16; i++) {
+      const baseY = anchorY + i * rowH;
+      if (baseY < -40 || baseY > H + 40) continue;
+      // 分段涌浪：长短不一、错落分布，避免泳池泳道那种长直线
+      for (let sg = 0; sg < 3; sg++) {
+        const hs = ((i * 131 + sg * 97) * 7919) >>> 0;
+        const len = 80 + (hs % 120);
+        const sx0 = ((sg * 0.29 + (hs % 41) / 300) % 1.08) * W - len * 0.4;
+        ctx.beginPath();
+        for (let k = 0; k <= 5; k++) {
+          const px = sx0 + (k / 5) * len;
+          const py = baseY + Math.sin((px + camWorldX * 26) * 0.011 + t * 0.7 + i * 1.7) * 9;
+          if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.strokeStyle = 'rgba(255,255,255,0.085)';
+        ctx.lineWidth = 7;
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(206,240,255,0.17)';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // ============================================================
+  // 蓝天白云：高空云层 + 云影
+  // 顶视角看不到天空，用“贴地漂过的大朵白云 + 下方云影”表现晴天的云
+  // ============================================================
+  cloudSprite(r, dark) {
+    this._cloudSpr = this._cloudSpr || {};
+    const key = dark ? 'dark' : 'light';
+    if (this._cloudSpr[key]) return this._cloudSpr[key];
+    const W = 340, H = 190;
+    const cv = r && r.createCanvas ? r.createCanvas(W, H) : null;
+    if (!cv || !cv.getContext) { this._cloudSpr[key] = null; return null; }
+    const c = cv.getContext('2d');
+    const rgb = dark ? '18,32,50' : '255,255,255';
+    // 一朵云的团块：底部大团 + 上方几个小团，边缘更实，读起来才是云而不是雾
+    const puffs = [
+      [0.50, 0.66, 0.24, 1.00], [0.33, 0.70, 0.18, 0.90], [0.67, 0.68, 0.19, 0.92],
+      [0.42, 0.52, 0.16, 0.86], [0.58, 0.50, 0.15, 0.84], [0.25, 0.62, 0.11, 0.62],
+      [0.75, 0.60, 0.12, 0.66], [0.50, 0.42, 0.10, 0.58], [0.38, 0.44, 0.08, 0.44]
+    ];
+    for (const p of puffs) {
+      const cx = p[0] * W, cy = p[1] * H, rr = p[2] * W;
+      const g = c.createRadialGradient(cx, cy, rr * 0.25, cx, cy, rr);
+      g.addColorStop(0, 'rgba(' + rgb + ',' + (0.95 * p[3]) + ')');
+      g.addColorStop(0.72, 'rgba(' + rgb + ',' + (0.80 * p[3]) + ')');
+      g.addColorStop(0.92, 'rgba(' + rgb + ',' + (0.34 * p[3]) + ')');
+      g.addColorStop(1, 'rgba(' + rgb + ',0)');
+      c.fillStyle = g;
+      c.beginPath();
+      c.ellipse(cx, cy, rr, rr * 0.72, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+    this._cloudSpr[key] = cv;
+    return cv;
+  }
+
+  renderClouds(r) {
+    const ctx = r.ctx, W = r.width, H = r.height;
+    const nk = r.nightK || 0;
+    const oc = r.overcast || 0;
+    const lum = Math.max(0, 1 - nk * 1.45) * (1 - oc * 0.8);
+    if (lum < 0.05) return;
+    const t = r.time || 0;
+    const wind = r.wind == null ? 0.2 : r.wind;
+    const light = this.cloudSprite(r, false);
+    const dark = this.cloudSprite(r, true);
+    if (!light || !dark) return;
+    this.drawClouds(ctx, W, H, t, wind, lum, 0.16, 0.11, light, dark);
+  }
+
+  // 云层绘制：body/shadow 透明度可调，海面用浓一些、陆地只留云影
+  drawClouds(ctx, W, H, t, wind, lum, bodyA, shadowA, light, dark) {
+    const drift = t * (7 + wind * 26);
+    ctx.save();
+    for (let i = 0; i < 6; i++) {
+      const s = Math.max(W, H) * (0.15 + (i % 3) * 0.045);
+      const w = s * 1.85;
+      const span = W + w * 1.4;
+      const spd = 0.6 + (i % 3) * 0.35;
+      const x = (((i * 0.21 + 0.05) * span) + drift * spd) % span - w * 0.7;
+      const y = ((i * 0.37 + 0.03) % 1) * (H - s * 0.5) - s * 0.15;
+      // 云影：往右下错开，读起来是高空云投在地面/海面上的影子
+      if (shadowA > 0.001) {
+        ctx.globalAlpha = shadowA * lum;
+        ctx.drawImage(dark, x + s * 0.5, y + s * 0.36, w, s);
+      }
+      if (bodyA > 0.001) {
+        ctx.globalAlpha = bodyA * lum;
+        ctx.drawImage(light, x, y, w, s);
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+  
+  // 沙滩上的贝壳/碎石小图（一次烘焙，逐格 drawImage）
+  beachPebbleSprite(r) {
+    if (this._beachPebble) return this._beachPebble;
+    const cv = r && r.createCanvas ? r.createCanvas(20, 14) : null;
+    if (!cv || !cv.getContext) { this._beachPebble = null; return null; }
+    const c = cv.getContext('2d');
+    const dots = [[5, 7, 2.6, 'rgba(146,120,84,0.42)'], [11, 5, 1.8, 'rgba(160,134,96,0.34)'],
+      [14, 9, 1.5, 'rgba(120,98,68,0.30)'], [8, 10, 1.2, 'rgba(236,222,190,0.55)']];
+    for (const d of dots) {
+      c.fillStyle = d[3];
+      c.beginPath();
+      c.ellipse(d[0], d[1], d[2] * 1.35, d[2], 0, 0, Math.PI * 2);
+      c.fill();
+    }
+    this._beachPebble = { cv, w: 20, h: 14 };
+    return this._beachPebble;
+  }
+
+  // ============================================================
+  // 分区地表贴片：沙滩 / 草地 / 农田 / 水泥 / 柏油 / 砂砾 / 泥土
   // 同类型瓦片合并成一条路径，一次填充 + 只描外轮廓，避免菱形马赛克
   // ============================================================
   drawTerrainPatch(r, pts, kind) {
@@ -1191,7 +1483,12 @@ class WorldRender {
     }
 
     const g = ctx.createLinearGradient(0, minY - HH, 0, maxY + HH);
-    if (kind === 'grass') {
+    if (kind === 'beach') {
+      // 沙滩：比荒野沙地更亮更暖，靠近海水的一侧更浅
+      g.addColorStop(0, '#FCF1D4');
+      g.addColorStop(0.5, '#F5E4B8');
+      g.addColorStop(1, '#EAD3A4');
+    } else if (kind === 'grass') {
       g.addColorStop(0, '#82995A');
       g.addColorStop(0.5, '#6E894E');
       g.addColorStop(1, '#5B7441');
@@ -1253,6 +1550,9 @@ class WorldRender {
     } else if (kind === 'asphalt') {
       ctx.strokeStyle = 'rgba(38,37,35,0.4)';
       ctx.lineWidth = 1.6 * r.camZoom;
+    } else if (kind === 'beach') {
+      ctx.strokeStyle = 'rgba(186,160,116,0.28)';
+      ctx.lineWidth = 1.4 * r.camZoom;
     } else {
       ctx.strokeStyle = 'rgba(92,82,68,0.3)';
       ctx.lineWidth = 1.4 * r.camZoom;
