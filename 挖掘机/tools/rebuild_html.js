@@ -1,74 +1,65 @@
-﻿// ============================================================
+// ============================================================
 // 重建游戏 HTML bundle — 把所有 .js 源文件内嵌进末日挖掘机.html
 // ------------------------------------------------------------
-// 用法：node tools/rebuild_html.js
-// 说明：与 tools/rebuild_html.py 等价（Python 在部分环境不可用时的替代）
-//       新增 js 模块时必须同步加进 MODULES，否则运行时会报“缺少模块”
+// 用法：node tools/rebuild_html.js [--publish]
+// 说明：
+//   1. 模块列表自动扫描（js/ 递归 + 固定入口/资源），新增文件无需手动登记；
+//   2. 入口固定为 game.js，其余模块在运行时按 require 惰性加载；
+//   3. 构建时输出体积报表，超过阈值会告警，避免再次长成巨型单文件。
 // ============================================================
 const fs = require('fs');
 const path = require('path');
 
 const PROJECT = path.resolve(__dirname, '..');
 const OUT_HTML = path.join(PROJECT, '末日挖掘机.html');
+const MAX_LINES = 900;   // 单模块行数告警阈值
+const MAX_KB = 60;       // 单模块体积告警阈值
 
-const MODULES = [
-  'js/engine/config.js',
-  'js/engine/util.js',
-  'js/engine/input.js',
-  'js/engine/audio.js',
-  'js/engine/accounts.js',
-  'js/engine/renderer.js',
-  'js/entities/building.js',
-  'js/entities/excavator.js',
-  'js/entities/excavatorModels.js',
-  'js/entities/excavatorRig.js',
-  'js/entities/excavatorArt.js',
-  'js/entities/zombie.js',
-  'js/entities/npc.js',
-  'js/entities/resource.js',
-  'js/entities/shelter.js',
-  // ---- 世界（按功能拆分） ----
-  'js/game/world.js',
-  'js/game/worldConsts.js',
-  'js/game/worldRegions.js',
-  'js/game/worldProps.js',
-  'js/game/worldGen.js',
-  'js/game/worldCampArt.js',
-  'js/game/worldLife.js',
-  'js/game/worldRender.js',
-  'js/game/wildProps.js',
-  'js/game/campLayout.js',
-  'js/game/devLayout.js',
-  // ---- 游戏主循环 / UI（按功能拆分） ----
-  'js/game/gameManager.js',
-  'js/game/renderPipeline.js',
-  'js/ui/uiTheme.js',
-  'js/ui/campEditor.js',
-  'js/ui/devMode.js',
-  'js/ui/login.js',
-  'js/ui/hud.js',
-  'js/ui/panels.js',
-  'game.js',
-  'js/engine/sprites.js',
-  'assets/sprites/manifest.js',
-  'assets/audio/inline.js'
-];
+// 入口与静态资源（不参与扫描的部分）
+const ENTRY = ['game.js'];
+const ASSETS = ['assets/sprites/manifest.js', 'assets/audio/inline.js'];
 
 // 位图精灵图集（约 1.3MB base64）默认不打包：当前使用矢量绘制模式。
 // 需要 ?sprite=1 位图模式时置为 true 重新构建。
 const INCLUDE_SPRITE_INLINE = false;
-if (INCLUDE_SPRITE_INLINE) MODULES.push('assets/sprites/inline.js');
 
+function walk(dir, out) {
+  for (const name of fs.readdirSync(dir).sort()) {
+    const full = path.join(dir, name);
+    const st = fs.statSync(full);
+    if (st.isDirectory()) {
+      if (name === 'node_modules') continue;
+      walk(full, out);
+    } else if (name.endsWith('.js')) {
+      out.push(path.relative(PROJECT, full).split(path.sep).join('/'));
+    }
+  }
+}
+
+function collectModules() {
+  const jsFiles = [];
+  walk(path.join(PROJECT, 'js'), jsFiles);
+  const list = ENTRY.slice();
+  for (const f of jsFiles) if (list.indexOf(f) < 0) list.push(f);
+  for (const f of ASSETS) if (list.indexOf(f) < 0) list.push(f);
+  if (INCLUDE_SPRITE_INLINE && list.indexOf('assets/sprites/inline.js') < 0) {
+    list.push('assets/sprites/inline.js');
+  }
+  return list;
+}
+
+const modules = collectModules();
 const src = {};
-for (const mod of MODULES) {
+const oversized = [];
+for (const mod of modules) {
   const full = path.join(PROJECT, mod);
-  if (fs.existsSync(full)) {
-    const content = fs.readFileSync(full, 'utf-8');
-    src[mod] = content;
-    const lines = content.split('\n').length;
-    console.log('  [ok] ' + mod + ' (' + lines + ' 行)');
-  } else {
-    throw new Error('缺少构建模块: ' + mod);
+  if (!fs.existsSync(full)) throw new Error('缺少构建模块: ' + mod);
+  const content = fs.readFileSync(full, 'utf-8');
+  src[mod] = content;
+  const lines = content.split('\n').length;
+  const kb = content.length / 1024;
+  if ((lines > MAX_LINES || kb > MAX_KB) && mod.indexOf('assets/') !== 0) {
+    oversized.push({ mod, lines, kb: kb.toFixed(1) });
   }
 }
 
@@ -148,10 +139,27 @@ var SRC = ${srcJson};
 </html>`;
 
 fs.writeFileSync(OUT_HTML, template, 'utf-8');
+
+// ---- 构建报表 ----
+let totalLines = 0;
+const largest = [];
+for (const mod of modules) {
+  const lines = src[mod].split('\n').length;
+  totalLines += lines;
+  largest.push({ mod, lines });
+}
+largest.sort((a, b) => b.lines - a.lines);
+console.log('  模块数: ' + modules.length + '，源码总行数: ' + totalLines);
+console.log('  最大模块 Top5:');
+for (const it of largest.slice(0, 5)) console.log('    ' + String(it.lines).padStart(5) + ' 行  ' + it.mod);
+if (oversized.length) {
+  console.log('  [警告] 以下模块超过体积阈值（' + MAX_LINES + ' 行 / ' + MAX_KB + ' KB），建议继续拆分:');
+  for (const it of oversized) console.log('    ' + it.mod + '  ' + it.lines + ' 行 / ' + it.kb + ' KB');
+}
+
 if (process.argv.includes('--publish')) {
   fs.copyFileSync(OUT_HTML, path.join(PROJECT, '..', 'docs', 'index.html'));
   console.log('     已同步 docs/index.html');
 }
 const kb = (fs.statSync(OUT_HTML).size / 1024).toFixed(1);
 console.log('\n[OK] 已重建 HTML bundle: ' + OUT_HTML + ' (' + kb + ' KB)');
-console.log('     模块数: ' + Object.keys(src).length);

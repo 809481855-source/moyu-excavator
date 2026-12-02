@@ -28,13 +28,19 @@ for (const p of w.props.concat(w.trees)) {
   assert(p.maxHp > 0 && p.hp === p.maxHp, '物件应有满耐久');
   assert(typeof p.key === 'string' && p.key.length > 0, '物件应有稳定 key');
 }
-assert.strictEqual(w.props[0].solid, true, '油桶应有碰撞体');
+assert.strictEqual(w.props[0].solid, true, '油桶仍保留实体定义');
 assert.strictEqual(w.props[2].solid, false, '地面骸骨不阻挡通行');
 
-// 2) 碰撞：车辆进入油桶范围会被推开
+// 2) 碰撞：轻小道具直接碾过去不阻挡；大型物件仍会把车顶住
 const car = { x: 0.2, y: 0, rotation: 0 };
 w.resolvePropCollision(car, 1.0);
-assert(Math.hypot(car.x, car.y) >= w.props[0].r + 1.0 - 1e-6, '碰撞后应被推到接触距离之外');
+assert.strictEqual(car.x, 0.2, '油桶等轻小道具不应阻挡车辆');
+assert.strictEqual(car.y, 0, '油桶等轻小道具不应阻挡车辆');
+const heavy = w.props[1];
+const carHeavy = { x: heavy.x + 0.2, y: 0, rotation: 0 };
+w.resolvePropCollision(carHeavy, 1.0);
+assert(Math.hypot(carHeavy.x - heavy.x, carHeavy.y - heavy.y) >= heavy.r + 1.0 - 1e-6,
+  '集装箱等大型物件应把车推到接触距离之外');
 
 // 3) 命中与摧毁：不可逆、移除出地图、产出资源、记录 key
 const barrel = w.props[0];
@@ -107,5 +113,18 @@ c0.y = rb.y;
 c0.vx = 0; c0.vy = 0;
 w3.updateRubblePhysics(0.016);
 assert(Math.hypot(c0.x - rb.x, c0.y - rb.y) <= rb.r * 1.75 + 1e-6, '碎块应限制在散落范围内');
+
+// 8) 撞击丧尸的血迹：可叠加，并在 3 分钟后消失
+w3.bloodStains.length = 0;
+w3.spawnBloodSplat(0, 0, 0, 1);
+const stackBefore = w3.bloodStains.length;
+assert(stackBefore >= 3, '一次撞击应喷溅多块血迹');
+w3.spawnBloodSplat(0.4, 0, 0, 1);
+assert(w3.bloodStains.length > stackBefore, '再次撞击血迹应叠加');
+const blood0 = w3.bloodStains[0];
+w3.updateBloodStains(179);
+assert(w3.bloodStains.indexOf(blood0) >= 0, '3 分钟内血迹应保留');
+w3.updateBloodStains(2);
+assert(w3.bloodStains.indexOf(blood0) < 0, '3 分钟后血迹应消失');
 
 console.log('地图物件碰撞与不可逆破坏测试通过');

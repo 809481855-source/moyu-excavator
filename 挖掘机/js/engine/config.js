@@ -3,9 +3,9 @@ const CONFIG = {
   SCREEN_WIDTH: 720,
   SCREEN_HEIGHT: 1440,
   
-  // 世界尺寸（瓦片数）— 60×60 的 5 倍大地图
-  WORLD_WIDTH: 300,
-  WORLD_HEIGHT: 300,
+  // 世界尺寸（瓦片数）— 60×60 的 10 倍大地图（海岛整体再扩大一倍）
+  WORLD_WIDTH: 600,
+  WORLD_HEIGHT: 600,
   
   // 游戏速度
   TARGET_FPS: 60,

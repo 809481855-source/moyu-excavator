@@ -45,7 +45,13 @@ class Zombie {
   update(dt, world) {
     if (!this.isAlive) return;
     this.hitFlash = Math.max(0, this.hitFlash - dt);
-    this.walkAnim += dt * 4;
+    // 待机时不踏步：只有真实位移才推进步频
+    const px0 = this._px == null ? this.x : this._px;
+    const py0 = this._py == null ? this.y : this._py;
+    this.moving = Math.hypot(this.x - px0, this.y - py0) > Math.max(0.004, dt * 0.08);
+    this.walkAnim += dt * 4 * (this.moving ? 1 : 0);
+    this.idleT = (this.idleT || 0) + dt;
+    this._px = this.x; this._py = this.y;
 
     if (!this.target || !this.target.isAlive) {
       this.target = world.findNearestTarget(this.x, this.y);
@@ -140,6 +146,8 @@ class Zombie {
       }
     }
     if (world.resolveFence) world.resolveFence(this, 0.35 + this.size * 0.14);
+    // 不许走进建筑占地，否则会被墙体/屋顶盖住形成穿帮
+    if (world.resolveBuildings) world.resolveBuildings(this, 0.35 + this.size * 0.14);
     // 营地自动门关闭时，丧尸不能穿过前墙门洞
     if (world.camp && (world.gateOpen || 0) < 0.62) {
       const c = world.camp;
@@ -327,12 +335,15 @@ class Zombie {
       ctx.restore();
     }
 
-    const bob = Math.sin(this.walkAnim) * 1.6;
-    const swing = Math.sin(this.walkAnim * 1.4);
+    const bob = this.moving ? Math.sin(this.walkAnim) * 1.6 : Math.sin((this.idleT || 0) * 2.2) * 0.7;
+    const swing = this.moving ? Math.sin(this.walkAnim * 1.4) : 0;
 
     ctx.save();
-    ctx.translate(p.x, p.y - 2 * z);
-    ctx.scale(z, z);
+    // 脚底对齐地面锚点：腿部绘制到局部 y=21，故上移 21z（此前只上移 2z，脚陷进地里 19z）
+    ctx.translate(p.x, p.y - 21 * z);
+    // 朝向：等距图上屏幕横向分量决定面朝左右
+    const faceLeft = (Math.cos(this.rotation || 0) - Math.sin(this.rotation || 0)) < 0;
+    ctx.scale(z * (faceLeft ? -1 : 1), z);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 

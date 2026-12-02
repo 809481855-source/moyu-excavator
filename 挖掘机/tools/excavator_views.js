@@ -14,6 +14,8 @@ const puppeteer = require(process.env.PPTR || path.join(os.tmpdir(), 'pptr', 'no
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto(process.argv[2] || 'http://localhost:18347/', { waitUntil: 'load' });
   await page.waitForFunction(() => window.__game && window.__game.world && window.__game.world.excavator);
+  const modelArg = (process.argv.find(a => a.startsWith('--model=')) || '').split('=')[1];
+  if (modelArg) await page.evaluate((id) => window.__game.world.excavator.setModel(id), modelArg);
   const poses = [
     { name: 'idle', bucketRotation: 0, boomExtra: 0, stickExtra: 0 },
     { name: 'dig', bucketRotation: 0.8, boomExtra: -16, stickExtra: 30 },

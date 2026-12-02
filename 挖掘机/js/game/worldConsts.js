@@ -3,7 +3,8 @@
 const BOXY_BUILDINGS = {
   warehouse: 1, garage: 1, diner: 1, stack: 1, shop: 1, house_ruin: 1,
   supermarket: 1, clinic: 1, rest_stop: 1, pesticide_depot: 1, bunker: 1,
-  checkpoint: 1, tractor: 1, supply_truck: 1, school_bus: 1, highspeed_rail: 1
+  checkpoint: 1, tractor: 1, supply_truck: 1, school_bus: 1, highspeed_rail: 1,
+  quarantine: 1, salt_works: 1
 };
 
 module.exports = { BOXY_BUILDINGS };

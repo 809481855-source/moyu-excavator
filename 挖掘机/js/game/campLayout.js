@@ -35,7 +35,20 @@ const DEFAULT_LAYOUT = [
   { id: 'barracks',   name: '兵营',   u: 17.0, v: 16.0,  w: 2.2, d: 1.7 },
   { id: 'watchtower', name: '瞭望塔', u: 25.0, v: 16.0,  w: 0.9, d: 0.9 },
   { id: 'guardL',     name: '左哨塔', u: 36.4, v: -5.2,  w: 0.9, d: 0.9 },
-  { id: 'guardR',     name: '右哨塔', u: 36.4, v: 5.2,   w: 0.9, d: 0.9 }
+  { id: 'guardR',     name: '右哨塔', u: 36.4, v: 5.2,   w: 0.9, d: 0.9 },
+  // 后勤保障区（左翼外侧）：种植 / 储水 / 净水 / 发电
+  { id: 'greenhouse', name: '温室大棚', u: 9.0,  v: -10.5, w: 2.2, d: 1.7 },
+  { id: 'cistern',    name: '蓄水池',   u: 16.0, v: -10.5, w: 2.2, d: 1.7 },
+  { id: 'purifier',   name: '净水站',   u: 23.0, v: -10.5, w: 2.2, d: 1.7 },
+  { id: 'generator',  name: '发电机房', u: 30.0, v: -10.5, w: 2.2, d: 1.7 },
+  // 情报与善后区（右翼内院后排）：通信 / 维修 / 警戒 / 停尸
+  { id: 'radio',      name: '无线电塔', u: 9.0,  v: 19.5,  w: 2.2, d: 1.7 },
+  { id: 'repair',     name: '修理厂',   u: 16.0, v: 19.5,  w: 2.2, d: 1.7 },
+  { id: 'kennel',     name: '犬舍',     u: 23.0, v: 19.5,  w: 2.2, d: 1.7 },
+  { id: 'morgue',     name: '停尸房',   u: 30.0, v: 19.5,  w: 2.2, d: 1.7 },
+  // 门口防御工事与城墙加固
+  { id: 'defense',    name: '防御工事', u: 36.4, v: -16.0, w: 2.2, d: 1.7 },
+  { id: 'wall',       name: '加固城墙', u: 36.4, v: 16.0,  w: 2.2, d: 1.7 }
 ];
 
 function defaultOf(id) {

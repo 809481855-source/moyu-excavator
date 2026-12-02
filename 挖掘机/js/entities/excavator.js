@@ -4,6 +4,21 @@ const { drawExcavator, projectedWinding } = require('./excavatorArt.js');
 const { MODELS, getModel, DEFAULT_MODEL_ID } = require('./excavatorModels.js');
 const { ACTIONS, vehicleScale, toWorld, launcherPoint, gunPoint } = require('./excavatorRig.js');
 
+// 导弹飞行轨迹（与 renderWeapons 中的三段贝塞尔一致）：t=0 出膛，t=1 命中
+function missilePoint(m, t) {
+  const u = 1 - t;
+  const sx = m.start.x, sy = m.start.y, sz = m.start.z;
+  const cx = m.control.x, cy = m.control.y, cz = m.control.z;
+  const ax = m.tx, ay = m.ty, az = 10;
+  const ex = m.tx, ey = m.ty, ez = 0.2;
+  const k0 = u * u * u, k1 = 3 * u * u * t, k2 = 3 * u * t * t, k3 = t * t * t;
+  return {
+    x: k0 * sx + k1 * cx + k2 * ax + k3 * ex,
+    y: k0 * sy + k1 * cy + k2 * ay + k3 * ey,
+    z: k0 * sz + k1 * cz + k2 * az + k3 * ez
+  };
+}
+
 class Excavator {
   constructor(x, y) {
     this.x = x;
@@ -52,6 +67,8 @@ class Excavator {
 
     this.crushKills = [];     // 本帧被履带碾死的丧尸
     this.crushHits = 0;       // 本帧压在履带下的丧尸数量
+    this.ramHits = [];        // 本帧撞击建筑的反馈事件（供 GameManager 震屏 / 碎屑 / 音效）
+    this.ramCd = 0;           // 撞墙伤害冷却
 
     // 鼠标 / 触屏点击移动的目标点（摇杆或键盘操作会立即打断）
     this.moveTarget = null;
@@ -64,6 +81,7 @@ class Excavator {
     this.missiles = [];
     this.missileCooldown = 0;
     this.missileTube = 0;
+    this.missileBlasts = [];  // 本帧导弹命中事件（供 GameManager 播放音效 / 震屏）
   }
 
   setPlayer(player) { this.player = player; }
@@ -126,6 +144,8 @@ class Excavator {
     this.moving = false;
     this.crushKills.length = 0;
     this.crushHits = 0;
+    this.ramHits.length = 0;
+    if (this.ramCd > 0) this.ramCd -= dt;
     if (this.digCooldown > 0) this.digCooldown -= dt;
     if (this.attackCooldown > 0) this.attackCooldown -= dt;
 
@@ -258,7 +278,28 @@ class Excavator {
     if (!world) return;
     this.weaponKills.length = 0;
     this.missileCooldown = Math.max(0, this.missileCooldown - dt);
-    this.weaponEffects = this.weaponEffects.filter(e => (e.life -= dt) > 0);
+    // 特效粒子推进（火星 / 碎块 / 烟尘按自身速度运动，烟雾反向加速上升）
+    const step = Math.min(dt, 0.1);
+    this.weaponEffects = this.weaponEffects.filter(e => {
+      e.life -= dt;
+      if (e.life <= 0) return false;
+      if (e.vx || e.vy || e.vz) {
+        if (e.vx) e.x += e.vx * step;
+        if (e.vy) e.y += e.vy * step;
+        if (e.vz) {
+          e.z = (e.z || 0) + e.vz * step;
+          e.vz -= (e.gravity == null ? 9 : e.gravity) * step;
+          if (e.z < 0.04) {
+            e.z = 0.04;
+            if (e.vz < 0) e.vz *= -0.32;
+            e.vx = (e.vx || 0) * 0.55;
+            e.vy = (e.vy || 0) * 0.55;
+          }
+        }
+      }
+      if (e.spin) e.angle = (e.angle || 0) + e.spin * step;
+      return true;
+    });
     const aimTarget = (world.zombies || []).filter(z => z.isAlive && Math.hypot(z.x - this.x, z.y - this.y) <= 12)
       .sort((a, b) => Math.hypot(a.x - this.x, a.y - this.y) - Math.hypot(b.x - this.x, b.y - this.y))[0];
     if (aimTarget) this.gunAim = Math.atan2(aimTarget.y - this.y, aimTarget.x - this.x);
@@ -280,9 +321,24 @@ class Excavator {
       if (m.target && (m.target.isAlive || (m.target.hp > 0 && m.kind === 'building'))) {
         m.tx = m.target.x; m.ty = m.target.y;
       }
-      if (m.age < m.duration) continue;
+      if (m.age < m.duration) {
+        // 尾焰烟迹：沿飞行轨迹撒出淡烟，速度越快落地越有冲刺感
+        m.trail = (m.trail || 0) + dt;
+        while (m.trail >= 0.035) {
+          m.trail -= 0.035;
+          const p = missilePoint(m, Math.min(1, m.age / m.duration));
+          this.weaponEffects.push({
+            kind: 'trail', x: p.x, y: p.y, z: p.z,
+            life: 0.42, max: 0.42, size: 2.2 + Math.random() * 2.4,
+            vx: (Math.random() - 0.5) * 0.35, vy: (Math.random() - 0.5) * 0.35,
+            vz: 0.18, gravity: -0.5
+          });
+        }
+        continue;
+      }
       this.missiles.splice(i, 1);
-      this.weaponEffects.push({ kind: 'blast', x: m.tx, y: m.ty, life: 0.5 });
+      this.spawnMissileBlast(m);
+      this.missileBlasts.push({ x: m.tx, y: m.ty });
       for (const z of world.zombies || []) {
         if (z.isAlive && Math.hypot(z.x - m.tx, z.y - m.ty) <= 3.5 && z.takeDamage(100)) this.weaponKills.push(z);
       }
@@ -290,6 +346,56 @@ class Excavator {
         if (b.hp > 0 && !(world.inCamp && world.inCamp(b.x, b.y, -3.5)) && Math.hypot(b.x - m.tx, b.y - m.ty) <= 3.5 && b.takeDamage(120) && world.removeBuilding) world.removeBuilding(b);
       }
     }
+  }
+
+  // 导弹命中：火球 + 冲击波 + 闪光 + 火星 + 碎块 + 烟柱 + 地面焦痕
+  spawnMissileBlast(m) {
+    const fx = this.weaponEffects;
+    const x = m.tx, y = m.ty;
+    const seed = Math.random() * Math.PI * 2;
+    fx.push({ kind: 'scorch', x, y, life: 10, max: 10, seed });
+    fx.push({ kind: 'shockwave', x, y, life: 0.62, max: 0.62, seed });
+    fx.push({ kind: 'blast', x, y, life: 0.8, max: 0.8, seed });
+    fx.push({ kind: 'flash', x, y, life: 0.26, max: 0.26, seed });
+    for (let i = 0; i < 14; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 0.4 + Math.random() * 1.4;
+      const life = 1.0 + Math.random() * 1.0;
+      fx.push({
+        kind: 'smoke', x: x + Math.cos(a) * 0.45, y: y + Math.sin(a) * 0.45,
+        z: 0.3 + Math.random() * 1.1,
+        vx: Math.cos(a) * sp * 0.45, vy: Math.sin(a) * sp * 0.45,
+        vz: 1.0 + Math.random() * 1.2, gravity: -0.7,
+        life, max: life,
+        size: 12 + Math.random() * 14, seed: Math.random() * Math.PI * 2
+      });
+    }
+    for (let i = 0; i < 24; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 2.4 + Math.random() * 5.6;
+      const life = 0.32 + Math.random() * 0.55;
+      fx.push({
+        kind: 'spark', x, y, z: 0.2 + Math.random() * 0.7,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        vz: 2.4 + Math.random() * 5.4, gravity: 8,
+        life, max: life,
+        size: 1.1 + Math.random() * 1.2
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 1.2 + Math.random() * 3.6;
+      const life = 0.55 + Math.random() * 0.5;
+      fx.push({
+        kind: 'debris', x, y, z: 0.25 + Math.random() * 0.4,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        vz: 2.2 + Math.random() * 4.4, gravity: 9,
+        life, max: life,
+        size: 2 + Math.random() * 3.2, angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 24
+      });
+    }
+    if (fx.length > 280) fx.splice(0, fx.length - 280);
   }
 
   launchMissile(world) {
@@ -306,8 +412,21 @@ class Excavator {
       const [u, v, z] = launcherPoint(model, this.missileTube, along);
       return toWorld(this, u, v, z + bob);
     };
+    const start = launch(0.52);
+    this.weaponEffects.push({ kind: 'launchFlash', x: start.x, y: start.y, z: start.z, life: 0.2, max: 0.2 });
+    for (let i = 0; i < 6; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const life = 0.7 + Math.random() * 0.5;
+      this.weaponEffects.push({
+        kind: 'smoke', x: start.x, y: start.y, z: start.z,
+        vx: Math.cos(a) * 0.5 * Math.random(), vy: Math.sin(a) * 0.5 * Math.random(),
+        vz: 0.5 + Math.random() * 0.5, gravity: -0.4,
+        life, max: life,
+        size: 6 + Math.random() * 7, seed: Math.random() * Math.PI * 2
+      });
+    }
     this.missiles.push({ tx: chosen.target.x, ty: chosen.target.y, target: chosen.target, kind: chosen.kind,
-      age: 0, duration: 2, tube: this.missileTube, start: launch(0.52), control: launch(3.52) });
+      age: 0, duration: 2, tube: this.missileTube, start, control: launch(3.52) });
     this.missileTube = (this.missileTube + 1) % 4;
     this.missileCooldown = 2.5;
     return true;
@@ -378,17 +497,7 @@ class Excavator {
   renderWeapons(r) {
     const ctx = r.ctx;
     ctx.save();
-    for (const e of this.weaponEffects) {
-      const p = r.worldToScreen(e.x, e.y, e.kind === 'tracer' ? e.z : 0.2);
-      if (e.kind === 'tracer') {
-        const q = r.worldToScreen(e.tx, e.ty, 0.8);
-        ctx.strokeStyle = '#ffe88b'; ctx.lineWidth = 2 * r.camZoom;
-        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
-      } else {
-        ctx.fillStyle = 'rgba(255,126,32,' + Math.min(0.8, e.life * 2) + ')';
-        ctx.beginPath(); ctx.arc(p.x, p.y, (1 - e.life / 0.5) * 55 * r.camZoom, 0, Math.PI * 2); ctx.fill();
-      }
-    }
+    this.renderWeaponEffects(r);
     for (const m of this.missiles) {
       const t = Math.min(1, m.age / m.duration);
       const start = r.worldToScreen(m.start.x, m.start.y, m.start.z);
@@ -419,6 +528,254 @@ class Excavator {
       ctx.restore();
     }
     ctx.restore();
+  }
+
+  // 车载武器特效：焦痕 / 烟柱 / 冲击波 / 火球 / 闪光 / 火星 / 碎块 / 曳光
+  // 说明：全部用绝对坐标绘制，不改变画布变换，外部依赖 translate 位置计算命中点
+  renderWeaponEffects(r) {
+    const ctx = r.ctx;
+    const list = this.weaponEffects;
+    if (!list || !list.length) return;
+    const z = r.camZoom || 1;
+    const o0 = r.worldToScreen(0, 0, 0);
+    const o1 = r.worldToScreen(1, 0, 0);
+    const ux = Math.max(6, Math.hypot(o1.x - o0.x, o1.y - o0.y)); // 1 世界单位对应的屏幕长度
+    const radial = (cx, cy, r0, r1, stops) => {
+      let g = null;
+      try { g = ctx.createRadialGradient(cx, cy, r0, cx, cy, r1); } catch (err) { g = null; }
+      if (!g || typeof g.addColorStop !== 'function') return null;
+      for (let i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]);
+      return g;
+    };
+    const layer = { scorch: 0, trail: 1, smoke: 1, shockwave: 2, blast: 3, launchFlash: 4, flash: 5, spark: 6, debris: 7, tracer: 8 };
+    for (let pass = 0; pass <= 8; pass++) {
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        const l = layer[e.kind];
+        if ((l == null ? 6 : l) !== pass) continue;
+
+        if (e.kind === 'tracer') {
+          const p = r.worldToScreen(e.x, e.y, e.z);
+          const q = r.worldToScreen(e.tx, e.ty, 0.8);
+          ctx.strokeStyle = '#ffe88b';
+          ctx.lineWidth = 2 * z;
+          ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+          continue;
+        }
+
+        if (e.kind === 'scorch') {
+          const p = r.worldToScreen(e.x, e.y, 0.012);
+          const fade = Math.min(1, e.life / 2.2);
+          const R = ux * (2.1 + (e.seed || 0) * 0.22);
+          ctx.save();
+          ctx.fillStyle = 'rgba(26,18,12,' + (0.3 * fade) + ')';
+          ctx.beginPath(); ctx.ellipse(p.x, p.y, R, R * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = 'rgba(18,12,8,' + (0.2 * fade) + ')';
+          ctx.beginPath(); ctx.ellipse(p.x, p.y, R * 0.55, R * 0.28, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+          continue;
+        }
+
+        if (e.kind === 'trail' || e.kind === 'smoke') {
+          const p = r.worldToScreen(e.x, e.y, e.z == null ? 0.2 : e.z);
+          const t = Math.min(1, 1 - e.life / e.max);
+          const smoke = e.kind === 'smoke';
+          const alpha = smoke ? 0.5 * Math.pow(Math.max(0, 1 - t), 0.8) : (1 - t) * 0.26;
+          const R = (e.size || 8) * z * (smoke ? (0.8 + 1.7 * t) : 1);
+          if (R < 0.5) continue;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = smoke ? 'rgba(58,50,42,1)' : 'rgba(208,199,184,1)';
+          ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, Math.PI * 2); ctx.fill();
+          if (smoke) {
+            ctx.globalAlpha = alpha * 0.6;
+            ctx.fillStyle = 'rgba(38,32,27,1)';
+            ctx.beginPath(); ctx.arc(p.x - R * 0.24, p.y - R * 0.26, R * 0.72, 0, Math.PI * 2); ctx.fill();
+            ctx.globalAlpha = alpha * 0.35;
+            ctx.fillStyle = 'rgba(124,110,95,1)';
+            ctx.beginPath(); ctx.arc(p.x + R * 0.3, p.y + R * 0.12, R * 0.58, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.restore();
+          continue;
+        }
+
+        if (e.kind === 'shockwave') {
+          const p = r.worldToScreen(e.x, e.y, 0.02);
+          const t = Math.min(1, 1 - e.life / e.max);
+          const R = ux * (0.6 + 3.1 * Math.pow(t, 0.6));
+          const a = Math.max(0, 1 - t);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = a * 0.85;
+          ctx.strokeStyle = 'rgba(255,186,104,1)';
+          ctx.lineWidth = Math.max(1.2, a * 6 * z);
+          ctx.beginPath(); ctx.ellipse(p.x, p.y, R, R * 0.5, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.globalAlpha = a * 0.5;
+          ctx.strokeStyle = 'rgba(255,248,222,1)';
+          ctx.lineWidth = Math.max(1, a * 2.2 * z);
+          ctx.beginPath(); ctx.ellipse(p.x, p.y, R * 0.7, R * 0.35, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.restore();
+          continue;
+        }
+
+        if (e.kind === 'blast') {
+          const p = r.worldToScreen(e.x, e.y, 0.35);
+          const t = Math.min(1, 1 - e.life / e.max);
+          const ease = 1 - Math.pow(1 - t, 2.6);
+          const alpha = Math.pow(Math.max(0, 1 - t), 1.3);
+          const R = ux * (0.95 + 2.35 * ease);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const g = radial(p.x, p.y - R * 0.22, R * 0.05, R * 1.3, [
+            [0, 'rgba(255,253,242,' + (0.95 * alpha) + ')'],
+            [0.26, 'rgba(255,224,132,' + (0.82 * alpha) + ')'],
+            [0.55, 'rgba(255,138,36,' + (0.58 * alpha) + ')'],
+            [1, 'rgba(190,42,8,0)']
+          ]);
+          if (g) {
+            ctx.fillStyle = g;
+            ctx.beginPath(); ctx.arc(p.x, p.y - R * 0.22, R * 1.3, 0, Math.PI * 2); ctx.fill();
+          } else {
+            ctx.globalAlpha = alpha * 0.5;
+            ctx.fillStyle = '#ff8a24';
+            ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, Math.PI * 2); ctx.fill();
+          }
+          // 翻卷的火球团
+          for (let n = 0; n < 3; n++) {
+            const rr = R * (0.58 - n * 0.11);
+            if (rr < 1) continue;
+            const a2 = (e.seed || 0) + n * 2.1;
+            const ox = Math.cos(a2) * R * 0.26;
+            const oy = Math.sin(a2) * R * 0.18 - R * 0.1;
+            const g2 = radial(p.x + ox, p.y + oy, 0, rr, [
+              [0, 'rgba(255,255,250,' + (0.85 * alpha) + ')'],
+              [0.45, 'rgba(255,206,110,' + (0.7 * alpha) + ')'],
+              [1, 'rgba(255,96,24,0)']
+            ]);
+            if (g2) {
+              ctx.fillStyle = g2;
+              ctx.beginPath(); ctx.arc(p.x + ox, p.y + oy, rr, 0, Math.PI * 2); ctx.fill();
+            }
+          }
+          // 向上抽升的焰舌
+          const plume = R * (0.9 + 0.5 * t);
+          const g3 = radial(p.x, p.y - plume * 0.7, 0, plume, [
+            [0, 'rgba(255,236,168,' + (0.55 * alpha) + ')'],
+            [0.5, 'rgba(255,150,50,' + (0.35 * alpha) + ')'],
+            [1, 'rgba(255,80,20,0)']
+          ]);
+          if (g3) {
+            ctx.fillStyle = g3;
+            ctx.beginPath(); ctx.ellipse(p.x, p.y - plume * 0.7, plume * 0.62, plume, 0, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.restore();
+          continue;
+        }
+
+        if (e.kind === 'launchFlash') {
+          const p = r.worldToScreen(e.x, e.y, e.z == null ? 0.5 : e.z);
+          const t = Math.min(1, 1 - e.life / e.max);
+          const a = Math.max(0, 1 - t);
+          const R = ux * (0.55 + 0.6 * t);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const g = radial(p.x, p.y, 0, R, [
+            [0, 'rgba(255,255,240,' + (0.95 * a) + ')'],
+            [0.4, 'rgba(255,226,140,' + (0.7 * a) + ')'],
+            [1, 'rgba(255,150,50,0)']
+          ]);
+          if (g) {
+            ctx.fillStyle = g;
+            ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.globalAlpha = a * 0.85;
+          ctx.fillStyle = 'rgba(255,238,176,1)';
+          ctx.beginPath();
+          ctx.moveTo(p.x - R * 1.7, p.y);
+          ctx.lineTo(p.x, p.y - R * 0.3);
+          ctx.lineTo(p.x + R * 1.7, p.y);
+          ctx.lineTo(p.x, p.y + R * 0.3);
+          ctx.closePath(); ctx.fill();
+          ctx.restore();
+          continue;
+        }
+
+        if (e.kind === 'flash') {
+          const p = r.worldToScreen(e.x, e.y, 0.55);
+          const t = Math.min(1, 1 - e.life / e.max);
+          const a = Math.pow(Math.max(0, 1 - t), 1.7);
+          const R = ux * (2.2 + 2.6 * t);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const g = radial(p.x, p.y, 0, R, [
+            [0, 'rgba(255,255,248,' + (0.9 * a) + ')'],
+            [0.35, 'rgba(255,232,170,' + (0.55 * a) + ')'],
+            [1, 'rgba(255,160,60,0)']
+          ]);
+          if (g) {
+            ctx.fillStyle = g;
+            ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, Math.PI * 2); ctx.fill();
+          } else {
+            ctx.globalAlpha = a * 0.4;
+            ctx.fillStyle = '#ffe9b0';
+            ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.globalAlpha = a * 0.55;
+          ctx.strokeStyle = 'rgba(255,246,214,1)';
+          ctx.lineWidth = Math.max(1.5, 3 * z);
+          ctx.beginPath(); ctx.moveTo(p.x - R * 1.9, p.y); ctx.lineTo(p.x + R * 1.9, p.y); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(p.x, p.y - R * 0.7); ctx.lineTo(p.x, p.y + R * 0.7); ctx.stroke();
+          ctx.restore();
+          continue;
+        }
+
+        if (e.kind === 'spark') {
+          const p = r.worldToScreen(e.x, e.y, e.z == null ? 0.3 : e.z);
+          const t = Math.min(1, 1 - e.life / e.max);
+          const a = Math.max(0, 1 - t);
+          const sz = Math.max(1, (e.size || 1) * z);
+          const vx = e.vx || 0, vy = e.vy || 0;
+          const vs = Math.hypot(vx, vy) || 1;
+          const sdx = (vx - vy) * ux, sdy = (vx + vy) * ux * 0.5;
+          const sl = Math.hypot(sdx, sdy) || 1;
+          const len = sz * (5 + 7 * a);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = a;
+          ctx.strokeStyle = t < 0.45 ? 'rgba(255,252,224,1)' : 'rgba(255,168,64,1)';
+          ctx.lineWidth = Math.max(1, sz * 0.9);
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(p.x - (sdx / sl) * len, p.y - (sdy / sl) * len);
+          ctx.stroke();
+          ctx.restore();
+          continue;
+        }
+
+        if (e.kind === 'debris') {
+          const p = r.worldToScreen(e.x, e.y, e.z == null ? 0.2 : e.z);
+          const t = Math.min(1, 1 - e.life / e.max);
+          const s = Math.max(1.4, (e.size || 2) * z * 1.5);
+          const ang = e.angle || 0;
+          const ca = Math.cos(ang), sa = Math.sin(ang);
+          const pts = [[-1, -0.6], [0.9, -0.2], [0.2, 0.8]];
+          ctx.save();
+          ctx.globalAlpha = Math.max(0.15, 1 - t * 0.6);
+          ctx.fillStyle = '#332a23';
+          ctx.beginPath();
+          for (let n = 0; n < pts.length; n++) {
+            const px = p.x + (pts[n][0] * ca - pts[n][1] * sa) * s;
+            const py = p.y + (pts[n][0] * sa + pts[n][1] * ca) * s;
+            if (n) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+          }
+          ctx.closePath(); ctx.fill();
+          ctx.globalAlpha = Math.max(0, 1 - t);
+          ctx.fillStyle = 'rgba(255,146,52,1)';
+          ctx.fillRect(p.x - s * 0.35, p.y - s * 0.35, s * 0.55, s * 0.5);
+          ctx.restore();
+        }
+      }
+    }
   }
 
   // 地面履带痕迹（60 秒内逐渐淡出，可反复叠加）
@@ -482,35 +839,81 @@ class Excavator {
       const halfWide = 1.0 + z.size * 0.45;
       if (Math.abs(along) > halfLen || Math.abs(side) > halfWide) continue;
 
-      const killed = z.takeDamage(260 * dt);
+      // 车速越快碾得越狠：正常巡航约 400/秒，冲起来接近 550/秒
+      const speedK = Math.max(0, Math.min(1.6, this.speed / 3.5));
+      const killed = z.takeDamage((300 + speedK * 160) * dt);
       this.crushHits++;
-      // 被履带甩出去
+      // 被履带直接甩飞出去，视觉上更有“碾过去”的冲击感
       const d = Math.sqrt(dx * dx + dy * dy) || 0.01;
-      z.x += (dx / d) * dt * 2.6;
-      z.y += (dy / d) * dt * 2.6;
+      z.x += (dx / d) * dt * 3.6;
+      z.y += (dy / d) * dt * 3.6;
       if (killed) this.crushKills.push(z);
     }
   }
 
   handleCollision(world) {
-    const nearby = world.getBuildingsInRange(this.x, this.y, 2);
+    // 建筑：按真实占地矩形（支持旋转）判定，只有真压到楼体才会被顶住。
+    // 原来用“最大边长的圆形半径”会把长条建筑周围的空地也变成隐形墙，
+    // 开过去经常莫名其妙被挡住；改成矩形后贴着墙走也顺滑很多。
+    const nearby = world.getBuildingsInRange(this.x, this.y, 2.2);
     for (const b of nearby) {
-      const dx = this.x - b.x;
-      const dy = this.y - b.y;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      const minDist = (b.size / 2 + 1.05);
-      if (dist < minDist && b.isSolid()) {
-        const push = (minDist - dist) || 0.1;
-        this.x += (dist ? dx / dist : -Math.cos(this.rotation)) * push;
-        this.y += (dist ? dy / dist : -Math.sin(this.rotation)) * push;
+      if (!b || (b.isSolid && !b.isSolid())) continue;
+      const R = 1.0;
+      let px, py;
+      if (b.sx && b.sy) {
+        const rot = -(b.rotation || 0);
+        const dx = this.x - b.x, dy = this.y - b.y;
+        const cs = Math.cos(rot), sn = Math.sin(rot);
+        const lx = dx * cs - dy * sn;
+        const ly = dx * sn + dy * cs;
+        const ox = b.sx / 2 + R - Math.abs(lx);
+        const oy = b.sy / 2 + R - Math.abs(ly);
+        if (ox <= 0 || oy <= 0) continue;
+        let lpx = 0, lpy = 0;
+        if (ox < oy) lpx = lx >= 0 ? ox : -ox;
+        else lpy = ly >= 0 ? oy : -oy;
+        const wc = Math.cos(b.rotation || 0), ws = Math.sin(b.rotation || 0);
+        px = lpx * wc - lpy * ws;
+        py = lpx * ws + lpy * wc;
+      } else {
+        const dx = this.x - b.x, dy = this.y - b.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const minDist = (b.size || 2) / 2 + R;
+        if (dist >= minDist) continue;
+        const k = (minDist - dist) / (dist || 1);
+        px = (dist ? dx : -Math.cos(this.rotation)) * k;
+        py = (dist ? dy : -Math.sin(this.rotation)) * k;
       }
+      this.x += px;
+      this.y += py;
+      this.ramBuilding(world, b, px, py);
     }
-    // 地表物件 / 树木的实体碰撞体：不能直接开穿
+    // 地表物件 / 树木：轻小的直接碾过去，只有大型物件有实体阻挡
     if (world.resolvePropCollision) world.resolvePropCollision(this, 1.0);
     // 建筑倒塌后的废墟残堆同样有碰撞体：不能直接开穿
     if (world.resolveRubbleCollision) world.resolveRubbleCollision(this, 1.0);
     // 营地栅栏：只有左下角的大门能过
     if (world.resolveFence) world.resolveFence(this, 1.05);
+  }
+
+  // 顶撞建筑：朝楼体方向持续给油才算撞击；给足碎屑、震屏和伤害反馈，
+  // 撞塌整栋楼的瞬间由 removeBuilding 触发大爆炸。
+  ramBuilding(world, b, px, py) {
+    if (this.ramCd > 0 || !this.moving || this.fuel <= 0) return;
+    const len = Math.hypot(px, py) || 1;
+    const nx = -px / len, ny = -py / len;        // 车 → 楼体方向
+    const fx = Math.cos(this.rotation), fy = Math.sin(this.rotation);
+    if (fx * nx + fy * ny < 0.35) return;        // 侧向擦过不算撞击
+    if (world.inCamp && world.inCamp(b.x, b.y, -3.5)) return;
+    this.ramCd = 0.36;
+    const dmg = Math.round(12 + this.speed * 2.5);
+    const destroyed = b.takeDamage(dmg);
+    this.ramHits.push({
+      x: b.x, y: b.y,
+      size: b.size || Math.max(b.sx || 2, b.sy || 2),
+      destroyed: !!destroyed, dmg
+    });
+    if (destroyed && world.removeBuilding) world.removeBuilding(b);
   }
 
   tryDig() { return this.startTool('dig'); }
@@ -555,7 +958,9 @@ class Excavator {
     this.dirt = Math.min(1, this.dirt + 0.25);
 
     const building = world.findBuildingAt(targetX, targetY);
-    if (building) {
+    // 营地内建筑不可被挖掘机破坏：跳过楼体，继续挖地面
+    const buildingInCamp = !!(building && world.inCamp && world.inCamp(building.x, building.y, -3.5));
+    if (building && !buildingInCamp) {
       const destroyed = building.takeDamage(50);
       if (destroyed) {
         world.removeBuilding(building);

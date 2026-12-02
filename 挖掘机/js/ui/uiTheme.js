@@ -130,7 +130,11 @@ const QUESTS = [
   { id: 'infirmary', title: '建造医疗室',         hint: '基地面板花建材建造医疗室',  key: 'infirmary', need: 1, reward: { material: 25, medicine: 3 } },
   { id: 'day5',   title: '存活到第 5 天',        hint: '白天搜刮，夜里守住营地',    key: 'day',    need: 5, reward: { fuel: 40, material: 30 } },
   { id: 'boss',   title: '击杀一只尸王',         hint: '夜袭后期尸王会出现，躲开砸地', key: 'boss', need: 1, reward: { material: 50, medicine: 4, corpse_oil: 15 } },
-  { id: 'day10',  title: '存活到第 10 天',       hint: '把营地经营成真正的据点',    key: 'day',    need: 10, reward: { material: 60, fuel: 60, medicine: 5 } }
+  { id: 'day10',  title: '存活到第 10 天',       hint: '把营地经营成真正的据点',    key: 'day',    need: 10, reward: { material: 60, fuel: 60, medicine: 5 } },
+  // ---- 海岛探索：把 600×600 的外环区划串成长期目标 ----
+  { id: 'explore4', title: '勘探 4 处区划', hint: '打开「沙盘」，把车开进未勘探区域', key: 'explore', need: 4, reward: { material: 40, fuel: 30 } },
+  { id: 'explore8', title: '勘探 8 处区划', hint: '外环的港口、灯塔与高地都值得跑一趟', key: 'explore', need: 8, reward: { material: 60, fuel: 40, medicine: 2 } },
+  { id: 'explore14', title: '走遍全岛 14 处区划', hint: '完成海岛规划沙盘，把所有地标点亮', key: 'explore', need: 14, reward: { material: 90, fuel: 70, medicine: 6 } }
 ];
 
 const REWARD_ICON = {

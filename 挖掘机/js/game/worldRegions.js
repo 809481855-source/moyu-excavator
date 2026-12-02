@@ -42,6 +42,18 @@ function fbm(x, y, seed) {
 function worldFromUV(u, v) { return { x: (u + v) / 2, y: (u - v) / 2 }; }
 function uvOf(x, y) { return { u: x + y, v: x - y }; }
 
+// ---------- 海岛规模 ----------
+// 海岛整体在原有布局上线性放大一倍：分区中心、公路、海岸线同步外扩，
+// 分区内部的建筑排布保持原尺寸（城镇肌理不变，只是彼此之间多出一倍荒野）。
+const MAP_SCALE = 2;
+const ISLAND_CX = 8.5, ISLAND_CY = 8.5;   // 海岛中心 = 营地中心
+function scaleUV(u, v) {
+  const p = worldFromUV(u, v);
+  const nx = ISLAND_CX + (p.x - ISLAND_CX) * MAP_SCALE;
+  const ny = ISLAND_CY + (p.y - ISLAND_CY) * MAP_SCALE;
+  return { u: nx + ny, v: nx - ny };
+}
+
 // 椭圆归一化半径：0 = 中心，1 = 边缘
 function ellipseK(rg, u, v) {
   const du = (u - rg.u) / rg.ru;
@@ -258,15 +270,205 @@ const LAYOUT_CENTERS = {
 for (const rg of REGIONS) {
   const L = LAYOUT_CENTERS[rg.id];
   if (!L) continue;
-  const nu = L.x + L.y, nv = L.x - L.y;
-  const du = nu - rg.u, dv = nv - rg.v;
-  rg.u = nu;
-  rg.v = nv;
+  // 海岛放大：分区中心外扩，建筑随中心整体平移，分区内部尺寸保持不变
+  const p = scaleUV(L.x + L.y, L.x - L.y);
+  const du = p.u - rg.u, dv = p.v - rg.v;
+  rg.u = p.u;
+  rg.v = p.v;
   for (const b of (rg.buildings || [])) {
     b.u += du;
     b.v += dv;
   }
 }
+
+// ============================================================
+// 海岛规划档案：每个区划的定位、威胁、传闻与重建规划
+//  - role   在城市规划里的功能定位
+//  - threat 1~5 级威胁（丧尸密度 / 环境危险）
+//  - lore   进入区域时播放的一句末日见闻
+//  - loot   该区最值得搜刮的物资
+//  - plan   灾后重建规划说明（海岛规划沙盘里展示）
+// ============================================================
+const REGION_PLAN = {
+  lake: {
+    role: '水源地 · 渔业', threat: 2,
+    lore: '月牙形的湖面静得反常，水下的东西比岸上的多。',
+    loot: '淡水、净水片、鱼干', plan: '湖区：大坝取水口 + 北岸渔村 + 环湖路；禁止工业排污，保留湖岸缓冲带。'
+  },
+  wreck: {
+    role: '航空残骸 · 搜救', threat: 3,
+    lore: '客机的尾翼插在沙里，黑匣子还在发信号。',
+    loot: '药品、电子件、军械', plan: '坠机区：机身与残骸带围出搜救营地；信号源留作导航地标。'
+  },
+  military: {
+    role: '军事禁区 · 军械', threat: 5,
+    lore: '地堡门半开着，里面传来发电机的低频嗡鸣。',
+    loot: '军械、燃料、防辐射药', plan: '禁区：地堡 + 检查站 + 通信塔；外围双层铁丝网，下风向不设居住。'
+  },
+  town: {
+    role: '望沙镇 · 居住与集市', threat: 3,
+    lore: '镇口的钟停在 03:17，主街上的车都朝着出城方向。',
+    loot: '食物、饮水、生活物资', plan: '镇区：一条主街 + 两进院落；镇口设加油站与路障，作为环岛补给点。'
+  },
+  village: {
+    role: '青禾村 · 农业', threat: 2,
+    lore: '田里的稻子早枯了，谷仓却有人定期打扫。',
+    loot: '种子、粮食、净水', plan: '村庄：七处农家院 + 谷仓 + 水塔；田埂作天然防火带，扩建为海岛粮仓。'
+  },
+  forest: {
+    role: '枯木森林 · 林业与隐蔽', threat: 3,
+    lore: '树皮上刻着同一组数字，越往里越新。',
+    loot: '木材、浆果、药品', plan: '林区：护林站 + 地堡 + 通信塔；保留林间土路作巡逻线，不砍伐水源涵养林。'
+  },
+  industrial: {
+    role: '铁锈工业区 · 炼油与建材', threat: 4,
+    lore: '管廊里还有压力，某个阀门在深夜自己转动。',
+    loot: '石油、燃料、建材', plan: '工业区：炼油厂 + 罐区 + 混凝土站 + 铁路场；与居住区保持安全距离。'
+  },
+  city: {
+    role: '旧城区 · 行政与商业', threat: 4,
+    lore: '广播说这里是最后的城区，但街上只有风在走。',
+    loot: '药品、电子件、军械', plan: '城区：方格街网 + 核心商圈 + 住宅外圈 + 城郊过渡带；以中央大道作疏散主轴。'
+  }
+};
+for (const rg of REGIONS) {
+  const p = REGION_PLAN[rg.id];
+  if (p) Object.assign(rg, p);
+}
+
+// ============================================================
+// 外环区划：海岛扩大到 600×600 后新增的六处地标
+// ------------------------------------------------------------
+// 内环八区仍围绕营地；外环按海岸方向铺开，车程 30~60 秒，
+// 每个区都有独立的产业定位、威胁等级与重建规划，
+// 让玩家有“下一处还没去过”的探索目标。
+// u/v 为世界坐标换算后的最终值（中心已在海岛坐标系里）。
+// ============================================================
+const OUTER_REGIONS = [
+  {
+    id: 'harbor', name: '黑潮码头', kind: 'harbor', shape: 'ellipse', prio: 9,
+    u: 260.5, v: 113.6, ru: 22, rv: 19,
+    role: '深水港 · 物流与打捞', threat: 3,
+    lore: '退潮时，集装箱像墓碑一样露出海面。',
+    loot: '燃料、建材、航海物资',
+    plan: '港口区：集装箱堆场 + 仓库 + 修船棚；沿海岸设防波堤与吊机，作为海运补给入口。',
+    mini: { fill: 'rgba(86,132,150,0.66)', text: '#D8F0F6', label: '港' },
+    nodePool: ['tankerTruck', 'chemicalBarrel', 'scrapPile', 'batteryPack', 'ammoBox', 'medbox'],
+    nodeCount: 12,
+    propKinds: ['container', 'container', 'barrel', 'barrel', 'wreck', 'tires', 'sandbags', 'crater', 'powerPole', 'trafficLight', 'busStop', 'boatWreck'],
+    propTarget: 240,
+    zombies: 14, npcs: 2,
+    sites: [
+      ['warehouse', -14, -4, 0.78, 1.0], ['stack', 10, -8, 0.7, 1.0],
+      ['stack', 14, 4, 1.5, 0.95], ['stack', -8, 12, 0.4, 0.9],
+      ['rail_yard', 2, 15, 0.85, 1.0], ['fuel_cistern', -16, 10, 0.2, 1.0],
+      ['rest_stop', 6, -15, 0.62, 0.95], ['supply_truck', -4, -16, 1.1, 1.0],
+      ['garage', 17, 13, 0.95, 0.9], ['comms_tower', -3, 2, 0.4, 1.0]
+    ]
+  },
+  {
+    id: 'lighthouse', name: '断潮灯塔', kind: 'lighthouse', shape: 'ellipse', prio: 10,
+    u: -180.7, v: 212.0, ru: 16, rv: 16,
+    role: '导航灯塔 · 海岸瞭望', threat: 2,
+    lore: '灯室的玻璃碎了一半，但入夜后仍会自己亮起。',
+    loot: '药品、淡水、电池',
+    plan: '灯塔岬：灯塔 + 守塔人小屋 + 检查站；海崖边设风向标与救生艇，作为北岸航标。',
+    mini: { fill: 'rgba(196,176,116,0.62)', text: '#FFF3D2', label: '塔' },
+    nodePool: ['waterTablets', 'medbox', 'batteryPack', 'seaberry', 'cans'],
+    nodeCount: 8,
+    propKinds: ['rock', 'boulder', 'bones', 'boatWreck', 'deadTree', 'shrub', 'crater', 'tentCamp'],
+    propTarget: 150,
+    zombies: 6, npcs: 1,
+    sites: [
+      ['lighthouse', 0, -6, 0.78, 1.0], ['house_ruin', 10, 3, 0.5, 0.95],
+      ['house_ruin', -9, 7, 1.1, 0.9], ['checkpoint', 4, 11, 0.8, 0.95],
+      ['wind_pump', -12, -3, 0.9, 1.0], ['rest_stop', 12, -8, 0.4, 0.9]
+    ]
+  },
+  {
+    id: 'windridge', name: '西风高地', kind: 'windridge', shape: 'ellipse', prio: 11,
+    u: -168.0, v: -185.0, ru: 23, rv: 20,
+    role: '风电高地 · 能源与信号', threat: 4,
+    lore: '上百台风机只剩三台还在转，叶片声像有人在哭。',
+    loot: '建材、电池、燃料',
+    plan: '高地能源区：风机阵列 + 变电站 + 通信中继 + 维护站；利用西风带为海岛供电。',
+    mini: { fill: 'rgba(110,146,126,0.64)', text: '#DDF4E4', label: '风' },
+    nodePool: ['batteryPack', 'scrapPile', 'oilShale', 'tankerTruck', 'electronics', 'ammoBox'],
+    nodeCount: 12,
+    propKinds: ['powerPole', 'powerPole', 'container', 'barrel', 'tires', 'crater', 'radSign', 'sandbags', 'wreck', 'deadTree'],
+    propTarget: 220,
+    zombies: 12, npcs: 1,
+    sites: [
+      ['wind_turbine', -10, -3, 0.8, 1.0], ['wind_turbine', 4, -12, 0.8, 1.0],
+      ['wind_turbine', 14, 2, 0.8, 1.0], ['wind_turbine', -4, 13, 0.8, 1.0],
+      ['wind_turbine', -16, 8, 0.8, 1.0], ['solar_farm', 10, 11, 0.6, 1.0],
+      ['comms_tower', 0, 0, 0.4, 1.0], ['warehouse', 16, -9, 0.7, 0.9],
+      ['garage', -14, -10, 1.0, 0.9], ['checkpoint', 6, 17, 0.6, 0.9]
+    ]
+  },
+  {
+    id: 'saltpan', name: '白沙盐田', kind: 'saltpan', shape: 'ellipse', prio: 12,
+    u: -30.9, v: -271.6, ru: 21, rv: 18,
+    role: '盐田 · 化工与净水', threat: 3,
+    lore: '盐壳在风里发出细碎的裂响，积水映出不该存在的影子。',
+    loot: '淡水、化学品、药品',
+    plan: '盐田区：盐池 + 泵站 + 化工仓 + 蒸发塔；排水渠通向南部湿地，禁止饮用原水。',
+    mini: { fill: 'rgba(196,190,170,0.62)', text: '#FFFFFF', label: '盐' },
+    nodePool: ['waterTablets', 'chemicalBarrel', 'seaberry', 'medbox', 'oilShale', 'cans'],
+    nodeCount: 10,
+    propKinds: ['barrel', 'barrel', 'container', 'planks', 'tires', 'bones', 'crater', 'shrub', 'rock'],
+    propTarget: 180,
+    zombies: 9, npcs: 1,
+    sites: [
+      ['salt_works', -11, -3, 0.7, 1.0], ['salt_works', 9, 5, 1.1, 1.0],
+      ['pipe_node', 2, -12, 0.5, 1.0], ['pipe_node', -4, 12, 0.9, 1.0],
+      ['fuel_cistern', 14, -7, 0.3, 0.95], ['water_tower', -15, 7, 0.6, 1.0],
+      ['warehouse', 4, 15, 0.8, 0.9], ['garage', 15, 12, 0.5, 0.9]
+    ]
+  },
+  {
+    id: 'quarantine', name: '第七隔离营', kind: 'quarantine', shape: 'ellipse', prio: 13,
+    u: -235.5, v: -91.9, ru: 20, rv: 17,
+    role: '隔离区 · 医疗与实验', threat: 5,
+    lore: '铁丝网上挂着黄色隔离旗，广播还在重复同一句话：请留在室内。',
+    loot: '药品、军械、实验记录',
+    plan: '隔离营：医疗舱 + 观察塔 + 消毒通道 + 焚化炉；外围双层铁丝网与检查站，列为最高风险区。',
+    mini: { fill: 'rgba(150,132,92,0.66)', text: '#FFF0C8', label: '疫' },
+    nodePool: ['medbox', 'medbox', 'ammoBox', 'batteryPack', 'nuclearBarrel', 'chemicalBarrel', 'clothRoll'],
+    nodeCount: 13,
+    propKinds: ['razorWire', 'razorWire', 'sandbags', 'radSign', 'barrel', 'container', 'bones', 'crater', 'tentCamp', 'trafficLight'],
+    propTarget: 220,
+    zombies: 18, npcs: 0,
+    sites: [
+      ['quarantine', -9, -2, 0.8, 1.0], ['quarantine', 8, 5, 0.6, 1.0],
+      ['checkpoint', 2, -12, 0.5, 1.0], ['checkpoint', -2, 13, 0.9, 0.95],
+      ['bunker', 14, -8, 0.7, 1.0], ['comms_tower', -13, 8, 0.4, 1.0],
+      ['supply_truck', 6, 14, 1.2, 1.0], ['warehouse', -15, -10, 0.9, 0.9],
+      ['house_ruin', 15, 13, 0.5, 0.85]
+    ]
+  },
+  {
+    id: 'bridge', name: '断桥海峡', kind: 'bridge', shape: 'ellipse', prio: 14,
+    u: 203.4, v: -222.1, ru: 18, rv: 16,
+    role: '跨海通道 · 军事封锁', threat: 4,
+    lore: '桥面断了三截，断口上还停着一辆没熄灯的车。',
+    loot: '燃料、军械、建材',
+    plan: '海峡桥头：斜拉桥残段 + 收费站 + 检查站 + 施工营地；桥下浅滩与沉船可作打捞点。',
+    mini: { fill: 'rgba(128,140,150,0.64)', text: '#E6F2F8', label: '桥' },
+    nodePool: ['tankerTruck', 'ammoBox', 'scrapPile', 'medbox', 'batteryPack', 'oilShale'],
+    nodeCount: 11,
+    propKinds: ['wreck', 'wreck', 'jerseyBarrier', 'trafficLight', 'barrel', 'sandbags', 'crater', 'tires', 'container', 'powerPole'],
+    propTarget: 200,
+    zombies: 15, npcs: 1,
+    sites: [
+      ['bridge_gate', -10, -2, 0.7, 1.0], ['bridge_gate', 9, 4, 1.1, 0.95],
+      ['checkpoint', 2, -11, 0.5, 1.0], ['house_ruin', -4, 13, 0.9, 0.9],
+      ['supply_truck', 13, -7, 0.3, 1.0], ['garage', -15, 8, 0.6, 0.9],
+      ['concrete_plant', 5, 14, 0.8, 0.9]
+    ]
+  }
+];
+for (const rg of OUTER_REGIONS) REGIONS.push(rg);
 
 // 按优先级排序，供 regionAtUV 使用
 const REGIONS_BY_PRIO = REGIONS.slice().sort((a, b) => a.prio - b.prio);
@@ -312,6 +514,37 @@ const ROADS = [
   { id: 'lakeE', name: '环湖路·东岸', kind: 'dirt', u1: -48, v1: 122, u2: 23.3, v2: 122, w: 3.8 },
   { id: 'lakeS', name: '环湖路·南岸', kind: 'dirt', u1: 23.3, v1: 122, u2: 23.3, v2: 52, w: 3.8 }
 ];
+
+// 海岛放大：公路网同步外扩。中央大道起点仍锚定营地大门（u=39），
+// 其余节点按海岛中心等比放大，保证路网依旧首尾相接、没有断头路。
+for (const rd of ROADS) {
+  if (rd.id === 'main') {
+    const e = scaleUV(rd.u2, rd.v2);
+    rd.u2 = e.u; rd.v2 = e.v;
+    if (rd.crossings) rd.crossings = rd.crossings.map((cu) => scaleUV(cu, rd.v1).u);
+  } else {
+    const a = scaleUV(rd.u1, rd.v1), b = scaleUV(rd.u2, rd.v2);
+    rd.u1 = a.u; rd.v1 = a.v; rd.u2 = b.u; rd.v2 = b.v;
+  }
+}
+
+// 外环支路：从内环环岛路（约 65% 半径）放射到六处外环区划。
+// 只做视觉与导航用途，不做断头判定；终点直接落在区划中心广场。
+for (let i = 0; i < OUTER_REGIONS.length; i++) {
+  const rg = OUTER_REGIONS[i];
+  const p = worldFromUV(rg.u, rg.v);
+  const dx = p.x - ISLAND_CX, dy = p.y - ISLAND_CY;
+  const d = Math.hypot(dx, dy) || 1;
+  const ax = ISLAND_CX + dx / d * 132;
+  const ay = ISLAND_CY + dy / d * 132;
+  const a = uvOf(ax, ay);
+  ROADS.push({
+    id: 'outerSpoke' + (i + 1),
+    name: ['港口支路', '灯塔支路', '高地支路', '盐田支路', '隔离区支路', '断桥支路'][i] || '外环支路',
+    kind: 'dirt',
+    u1: a.u, v1: a.v, u2: rg.u, v2: rg.v, w: 4.2
+  });
+}
 
 // ---------- 查询 ----------
 function regionAtUV(u, v) {
@@ -367,11 +600,11 @@ function distToRoadUV(u, v) {
 //  - 由外向内：深海 → 浅海 → 沙滩 → 荒野地形
 // ============================================================
 const ISLAND = {
-  cx: 8.5,       // 海岛中心 = 营地中心（营地 u/v 中点为 u=17,v=0）
-  cy: 8.5,
-  radius: 126,   // 海岸线基础半径（瓦片）
-  radiusAmp: 8,  // 海岸线起伏幅度
-  beach: 6.5     // 沙滩宽度
+  cx: ISLAND_CX, // 海岛中心 = 营地中心（营地 u/v 中点为 u=17,v=0）
+  cy: ISLAND_CY,
+  radius: 252,   // 海岸线基础半径（瓦片）— 海岛整体扩大一倍
+  radiusAmp: 14, // 海岸线起伏幅度
+  beach: 9       // 沙滩宽度
 };
 
 // 到海岸线的距离（>0 表示在岛内）
@@ -504,13 +737,45 @@ function terrainAt(u, v) {
     return 'dirt';
   }
 
+  // ---- 外环区划：按产业性质铺不同地表，让远处一眼能认出功能区 ----
+  for (let oi = 0; oi < OUTER_REGIONS.length; oi++) {
+    const org = OUTER_REGIONS[oi];
+    const kO = ellipseK(org, wu, wv);
+    if (kO >= 1.05 + (n - 0.5) * 0.10) continue;
+    switch (org.kind) {
+      case 'harbor':
+        // 码头：水泥泊位 + 沥青堆场 + 被潮水泡烂的砂砾边
+        if (kO > 0.88) return n2 > 0.5 ? 'sand' : 'gravel';
+        if (n2 > 0.66) return 'asphalt';
+        if (n2 < 0.24) return 'gravel';
+        return 'concrete';
+      case 'lighthouse':
+        if (kO > 0.82) return 'sand';
+        if (n2 > 0.7) return 'gravel';
+        return 'grass';
+      case 'windridge':
+        if (kO > 0.86) return n2 > 0.55 ? 'gravel' : 'grass';
+        return n2 > 0.6 ? 'grass' : 'dirt';
+      case 'saltpan':
+        return n2 > 0.62 ? 'gravel' : 'sand';
+      case 'quarantine':
+        if (kO > 0.9) return 'gravel';
+        return n2 > 0.55 ? 'concrete' : 'asphalt';
+      case 'bridge':
+        if (kO > 0.86) return 'sand';
+        return n2 > 0.5 ? 'asphalt' : 'gravel';
+      default:
+        return n2 > 0.5 ? 'dirt' : 'sand';
+    }
+  }
+
   // ---- 干涸河床：一条蜿蜒的砾石沟，横穿荒野，给探索一个自然地标 ----
   const nC = fbm(u * 0.05 - 33, v * 0.05 + 19, 91);
   const nD = fbm(u * 0.017 + 7, v * 0.017 - 23, 77);
-  const bedU = 136 + Math.sin(v * 0.038 + 0.7) * 13 + Math.sin(v * 0.098 - 1.1) * 5;
+  const bedU = 255 + Math.sin(v * 0.019 + 0.7) * 26 + Math.sin(v * 0.049 - 1.1) * 10;
   const bedD = Math.abs(u - bedU);
-  if (bedD < 3.4) return n2 > 0.44 ? 'gravel' : 'dirt';
-  if (bedD < 6.4) return nC > 0.5 ? 'dirt' : 'sand';
+  if (bedD < 6.8) return n2 > 0.44 ? 'gravel' : 'dirt';
+  if (bedD < 12.8) return nC > 0.5 ? 'dirt' : 'sand';
 
   // ---- 荒野材质：低频噪声决定成片的地表，高频只在边缘打散 ----
   if (nD > 0.60) {
@@ -525,6 +790,7 @@ function terrainAt(u, v) {
 
 module.exports = {
   REGIONS,
+  OUTER_REGIONS,
   ROADS,
   ISLAND,
   regionAt,

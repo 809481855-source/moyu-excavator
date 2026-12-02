@@ -2,15 +2,27 @@
 const { CONFIG } = require('../engine/config.js');
 const { Sprites } = require('../engine/sprites.js');
 
+// 营地守备职业：白天各司其职，夜里按分工共同守营
+//   builder 建筑工：持续抢修营地耐久
+//   medic   医疗兵：治疗受伤的营地人员
+//   guard   武装小队：集中火力压制攻营的敌人
+//   supplier 资源配给员：把燃料 / 修车材料送到玩家车边
+const NPC_JOBS = {
+  builder:  { label: '建筑工',   icon: '🔧', color: '#5EC8D8' },
+  medic:    { label: '医疗兵',   icon: '🩺', color: '#7FE08A' },
+  guard:    { label: '武装小队', icon: '🎯', color: '#F09A5A' },
+  supplier: { label: '资源配给', icon: '📦', color: '#E8C15A' }
+};
+
 const NPC_PROFILES = [
-  { id: 'scientist', name: '苏晴', title: '前CDC研究员', role: '研究·炼造', color: '#9B6BB5', skin: '#F0C9A8', hair: '#2E2118', bonus: { fuelRefine: 0.5 } },
-  { id: 'soldier', name: '陈霜', title: '退役特种兵', role: '战斗·护卫', color: '#B8483A', skin: '#E8BE9A', hair: '#1F1710', bonus: { attackBoost: 0.3 } },
-  { id: 'mechanic', name: '林修', title: '重型机械师', role: '维修·改造', color: '#3D6F9E', skin: '#EFC6A2', hair: '#2A1E14', bonus: { excavatorHpBoost: 0.3 } },
-  { id: 'doctor', name: '李婉', title: '战地医生', role: '医疗·后勤', color: '#4E8C5A', skin: '#F2CDAC', hair: '#3A2A1C', bonus: { healRate: 0.5 } },
-  { id: 'farmer', name: '王小禾', title: '农业技术员', role: '种植·生产', color: '#C08A34', skin: '#E9C29B', hair: '#4A3524', bonus: { foodProduction: 1.0 } },
-  { id: 'scout', name: '张燕', title: '侦察员', role: '探索·情报', color: '#7C5AA6', skin: '#EFC7A6', hair: '#241A12', bonus: { revealMap: true } },
-  { id: 'engineer', name: '何工', title: '建筑工程师', role: '建造·防御', color: '#3E8E96', skin: '#EDC7A4', hair: '#31231A', bonus: { buildSpeed: 0.5 } },
-  { id: 'pilot', name: '赵翎', title: '民航机长', role: '驾驶·导航', color: '#3F4E86', skin: '#EFC8A6', hair: '#2A1E16', bonus: { excavatorSpeed: 0.2 } }
+  { id: 'scientist', name: '苏晴', title: '前CDC研究员', role: '研究·炼造', job: 'medic', color: '#9B6BB5', skin: '#F0C9A8', hair: '#2E2118', bonus: { fuelRefine: 0.5 } },
+  { id: 'soldier', name: '陈霜', title: '退役特种兵', role: '战斗·护卫', job: 'guard', color: '#B8483A', skin: '#E8BE9A', hair: '#1F1710', bonus: { attackBoost: 0.3 } },
+  { id: 'mechanic', name: '林修', title: '重型机械师', role: '维修·改造', job: 'builder', color: '#3D6F9E', skin: '#EFC6A2', hair: '#2A1E14', bonus: { excavatorHpBoost: 0.3 } },
+  { id: 'doctor', name: '李婉', title: '战地医生', role: '医疗·后勤', job: 'medic', color: '#4E8C5A', skin: '#F2CDAC', hair: '#3A2A1C', bonus: { healRate: 0.5 } },
+  { id: 'farmer', name: '王小禾', title: '农业技术员', role: '种植·生产', job: 'supplier', color: '#C08A34', skin: '#E9C29B', hair: '#4A3524', bonus: { foodProduction: 1.0 } },
+  { id: 'scout', name: '张燕', title: '侦察员', role: '探索·情报', job: 'guard', color: '#7C5AA6', skin: '#EFC7A6', hair: '#241A12', bonus: { revealMap: true } },
+  { id: 'engineer', name: '何工', title: '建筑工程师', role: '建造·防御', job: 'builder', color: '#3E8E96', skin: '#EDC7A4', hair: '#31231A', bonus: { buildSpeed: 0.5 } },
+  { id: 'pilot', name: '赵翎', title: '民航机长', role: '驾驶·导航', job: 'supplier', color: '#3F4E86', skin: '#EFC8A6', hair: '#2A1E16', bonus: { excavatorSpeed: 0.2 } }
 ];
 
 class NPC {
@@ -50,9 +62,22 @@ class NPC {
     // 送油任务：load(营地装油) / collect(油库空→去采石油) / haul(送到挖掘机)
     this.rescueStage = null;
     this.fuelLoad = 0;
+
+    // 守备职业（白天谋生，夜里各司其职守营）
+    this.job = profile.job || 'supplier';
+    this.jobCd = Math.random() * 0.8;
+    this.jobFlash = 0;
+    this.jobText = '';
+    this.post = null;          // 夜间守备岗位
+    this.supplyIdx = -1;       // 配给员送货顺序（轮换燃料 / 维修）
   }
 
   static getProfiles() { return NPC_PROFILES; }
+
+  getJobDef() { return NPC_JOBS[this.job] || NPC_JOBS.supplier; }
+  getJobLabel() { return this.getJobDef().label; }
+  getJobIcon() { return this.getJobDef().icon; }
+  getJobColor() { return this.getJobDef().color; }
   static createRandom(x, y) {
     const profile = NPC_PROFILES[Math.floor(Math.random() * NPC_PROFILES.length)];
     return new NPC(profile, x, y);
@@ -61,12 +86,15 @@ class NPC {
   update(dt, world) {
     if (!this.isAlive) return;
     this.hitFlash = Math.max(0, this.hitFlash - dt);
-    this.walkAnim += dt * 3;
-
     const ox = this.x, oy = this.y;
     if (this.isRecruited) this.updateFollow(dt, world);
     else this.updateIdle(dt, world);
     this.moving = ((this.x - ox) * (this.x - ox) + (this.y - oy) * (this.y - oy)) > 0.0004;
+    // 待机时不踏步：只有真实位移才推进步频
+    this.walkAnim += dt * 3 * (this.moving ? 1 : 0);
+    this.idleT = (this.idleT || 0) + dt;
+    // 不许走进建筑占地，否则会被墙体/屋顶盖住形成穿帮
+    if (world.resolveBuildings) world.resolveBuildings(this, 0.32);
 
     this.attackCooldown -= dt;
     const enemies = world.getZombiesInRange(this.x, this.y, this.combatRange).filter(z => z.isAlive !== false);
@@ -103,6 +131,8 @@ class NPC {
     if (this.depositCD > 0) this.depositCD -= dt;
     if (this.depositFlash > 0) this.depositFlash -= dt;
     if (this.retryTimer > 0) this.retryTimer -= dt;
+    if (this.jobCd > 0) this.jobCd -= dt;
+    if (this.jobFlash > 0) this.jobFlash -= dt;
 
     // 挖掘机断油：比躲避和搜刮都优先。车在营地内时连尸潮期间也照送
     const call = world.fuelCall;
@@ -129,8 +159,9 @@ class NPC {
 
     if (danger) {
       if (this.mode !== 'inbound' && this.mode !== 'shelter') {
-        // 危险时统一撤回宿舍，而不是随便找个空地站着
-        this.hideSpot = this.pickDormSpot(world);
+        // 危险时按职业撤回各自的守备岗位，而不是挤在宿舍
+        this.post = this.pickJobPost(world);
+        this.hideSpot = this.post;
         this.route = this.buildInboundRoute(world, this.hideSpot);
         this.mode = 'inbound';
         this.gatherTimer = 0;
@@ -153,7 +184,9 @@ class NPC {
     }
 
     if (this.mode === 'shelter') {
-      // 在营地内待命，偶尔转个身
+      // 夜间守备：按职业抢修 / 治疗 / 火力压制 / 送补给
+      if (this.updateCampJob(dt, world)) return;
+      // 没有任务时在岗位上待命，偶尔转个身
       if (Math.random() < 0.004) this.rotation = Math.random() * Math.PI * 2;
       return;
     }
@@ -413,6 +446,159 @@ class NPC {
     return this.campPoint(world, 17 + (Math.random() - 0.5) * 4, -8 + (Math.random() - 0.5) * 4);
   }
 
+  // ---------- 夜间守备：职业岗位与分工 ----------
+  // 武装小队守门楼 / 建筑工守避难所 / 医疗兵守医疗站 / 配给员守油泵
+  pickJobPost(world) {
+    const c = world.camp;
+    if (!c) return { x: this.x, y: this.y };
+    const list = world.campStructures || [];
+    const find = (id) => list.find(s => s && s.id === id) || null;
+    if (this.job === 'guard') {
+      const posts = list.filter(s => s && s.kind === 'guard');
+      if (posts.length) {
+        const s = posts[Math.floor(Math.random() * posts.length)];
+        return { x: s.x + (Math.random() - 0.5) * 1.4, y: s.y + 1.6 };
+      }
+      return this.campPoint(world, c.uMax - 4, (Math.random() < 0.5 ? -1 : 1) * 3);
+    }
+    if (this.job === 'builder') {
+      const sh = world.shelter;
+      return { x: sh.x + (Math.random() - 0.5) * 3.6, y: sh.y + 3.2 + Math.random() * 1.6 };
+    }
+    if (this.job === 'medic') {
+      const inf = find('infirmary') || find('dorm');
+      if (inf) return { x: inf.x + (Math.random() - 0.5) * 2.4, y: inf.y + 1.8 + Math.random() * 1.2 };
+      return this.pickDormSpot(world);
+    }
+    // 资源配给员：在油泵 / 仓库一带装车
+    const fp = world.fuelPoint;
+    if (fp) return { x: fp.x + (Math.random() - 0.5) * 2.4, y: fp.y + 1.2 };
+    return this.campPoint(world, 20, 0);
+  }
+
+  // 返回 true 表示本帧正在执行守备任务（不再原地发呆）
+  updateCampJob(dt, world) {
+    switch (this.job) {
+      case 'guard': return this.jobGuard(dt, world);
+      case 'builder': return this.jobBuilder(dt, world);
+      case 'medic': return this.jobMedic(dt, world);
+      default: return this.jobSupplier(dt, world);
+    }
+  }
+
+  // 武装小队：集中火力打离大门最近的敌人，带曳光弹
+  jobGuard(dt, world) {
+    const gate = (world.camp && world.camp.gate) || { x: this.x, y: this.y };
+    let target = null, best = Infinity;
+    for (const z of world.zombies) {
+      if (!z || z.isAlive === false) continue;
+      const d = Math.hypot(z.x - this.x, z.y - this.y);
+      if (d > 9.5) continue;
+      const dg = Math.hypot(z.x - gate.x, z.y - gate.y);
+      if (dg < best) { best = dg; target = z; }
+    }
+    if (!target) return false;
+    this.rotation = Math.atan2(target.y - this.y, target.x - this.x);
+    // 守在哨位 / 墙后输出，不追出营地（避免穿栅栏），和哨塔、玩家形成交叉火力
+    if (this.jobCd <= 0) {
+      const bonus = this.profile && this.profile.bonus ? (this.profile.bonus.attackBoost || 0) : 0;
+      const dmg = 16 * (1 + bonus);
+      const killed = target.takeDamage(dmg);
+      this.jobCd = 0.75;
+      const shots = world.towerShots || (world.towerShots = []);
+      shots.push({
+        x0: this.x, y0: this.y, z0: 1.35,
+        x1: target.x, y1: target.y,
+        life: 0.1, max: 0.1
+      });
+      if (shots.length > 24) shots.shift();
+      if (world.sfxQueue) world.sfxQueue.push('turret');
+      this.jobText = killed ? '🎯 击毙！' : '🎯 ' + Math.round(dmg);
+      this.jobFlash = 0.8;
+    }
+    return true;
+  }
+
+  // 建筑工：持续消耗建材抢修营地耐久
+  jobBuilder(dt, world) {
+    const sh = world.shelter;
+    if (!sh || sh.hp >= sh.maxHp - 0.5) return false;
+    if (this.jobCd > 0) return true;
+    const inv = sh.inventory || {};
+    if ((inv.material || 0) >= 1) {
+      inv.material -= 1;
+      const heal = Math.max(4, sh.maxHp * 0.012);
+      sh.repair(heal);
+      this.jobText = '🔧 营地 +' + Math.round(heal);
+      this.jobFlash = 1.3;
+      this.jobCd = 1.1;
+    } else {
+      this.jobText = '🔧 缺建材';
+      this.jobFlash = 1.2;
+      this.jobCd = 3;
+    }
+    return true;
+  }
+
+  // 医疗兵：治疗附近伤得最重的营地人员
+  jobMedic(dt, world) {
+    let patient = null, worst = 0.999;
+    for (const n of world.npcs || []) {
+      if (!n || n === this || n.isAlive === false) continue;
+      if (Math.hypot(n.x - this.x, n.y - this.y) > 10) continue;
+      const r = n.hp / n.maxHp;
+      if (r < worst && n.hp < n.maxHp) { worst = r; patient = n; }
+    }
+    if (!patient) return false;
+    if (this.jobCd > 0) return true;
+    this.rotation = Math.atan2(patient.y - this.y, patient.x - this.x);
+    const inv = world.shelter && world.shelter.inventory;
+    let heal = 18;
+    if (inv && (inv.medicine || 0) > 0) {
+      inv.medicine -= 1;
+      heal += 8;
+    }
+    patient.heal(heal);
+    this.jobText = '🩺 +' + heal;
+    this.jobFlash = 1.3;
+    this.jobCd = 1.5;
+    return true;
+  }
+
+  // 资源配给员：守营期间把燃料 / 修车材料送到玩家车边
+  jobSupplier(dt, world) {
+    const ex = world.excavator, sh = world.shelter;
+    if (!ex || ex.hp <= 0 || !sh) return false;
+    const inv = sh.inventory || {};
+    const needFuel = ex.fuel < ex.maxFuel * 0.7 && (inv.fuel || 0) >= 3;
+    const needRepair = ex.hp < ex.maxHp * 0.85 && (inv.material || 0) >= 1;
+    if (!needFuel && !needRepair) return false;
+    const d = Math.hypot(ex.x - this.x, ex.y - this.y);
+    if (d > 3.2) {
+      if (!this.route.length) this.route = this.buildRouteTo(world, { x: ex.x, y: ex.y });
+      if (this.followRoute(dt, world, this.speed * 1.35)) this.route = [];
+      return true;
+    }
+    this.route = [];
+    if (this.jobCd > 0) return true;
+    this.rotation = Math.atan2(ex.y - this.y, ex.x - this.x);
+    if (needFuel) {
+      const amount = Math.min(inv.fuel || 0, 14);
+      inv.fuel = (inv.fuel || 0) - amount;
+      ex.refuel(amount);
+      this.jobText = '⛽ +' + Math.round(amount);
+      if (world.sfxQueue) world.sfxQueue.push('refuel');
+    } else {
+      const amount = Math.min(inv.material || 0, 3);
+      inv.material = (inv.material || 0) - amount;
+      ex.repair(amount * 9);
+      this.jobText = '🔧 +' + Math.round(amount * 9);
+    }
+    this.jobFlash = 1.5;
+    this.jobCd = 7;
+    return true;
+  }
+
   // 油库告急（燃料 + 石油折算后不足 40）：外出优先找油，货也优先带汽油/石油
   fuelScarce(world) {
     const inv = world && world.shelter && world.shelter.inventory;
@@ -446,7 +632,13 @@ class NPC {
       case 'deliver': return '返回营地';
       case 'rest': return '宿舍休息';
       case 'inbound': return '紧急回营';
-      case 'shelter': return '营地待命';
+      case 'shelter':
+        switch (this.job) {
+          case 'guard': return '守备·火力压制';
+          case 'builder': return '守备·抢修营地';
+          case 'medic': return '守备·救治伤员';
+          default: return '守备·输送补给';
+        }
       case 'rescue':
         if (this.rescueStage === 'collect') return '收集石油';
         if (this.rescueStage === 'return') return '赶回营地装油';
@@ -568,8 +760,10 @@ class NPC {
     if (this.mode === 'rescue') {
       r.label(this.x, this.y, 1.42, this.rescueStage === 'collect' ? '🛢' : '⛽', '#8FD8FF', 16);
     } else if (this.mode === 'rest') r.label(this.x, this.y, 1.42, '🛏', '#FFD86A', 16);
-    else if (this.mode === 'shelter') r.label(this.x, this.y, 1.42, '🏠', '#FFD86A', 16);
-    else if (this.mode === 'deliver' || this.carry > 0) {
+    else if (this.mode === 'shelter') {
+      // 夜间守备：头顶显示职业图标，一眼看清谁在抢修 / 治疗 / 守门 / 送补给
+      r.label(this.x, this.y, 1.42, this.getJobIcon(), this.getJobColor(), 16);
+    } else if (this.mode === 'deliver' || this.carry > 0) {
       const icon = this.carryType === 'fuel' ? '⛽'
         : this.carryType === 'oil' ? '🛢'
           : this.carryType === 'food' ? '🍖'
@@ -580,6 +774,10 @@ class NPC {
     if (this.depositFlash > 0) {
       const nm = NPC.resourceName(this.lastGainType);
       r.label(this.x, this.y, 1.68, '+' + this.lastGainAmount + ' ' + nm, '#8FE08A', 15);
+    }
+    if (this.jobFlash > 0 && this.jobText) {
+      const a = Math.min(1, this.jobFlash / 0.6);
+      r.label(this.x, this.y, 1.7, this.jobText, this.getJobColor(), 15, 'rgba(14,22,26,' + (0.75 * a).toFixed(2) + ')');
     }
   }
 
@@ -637,12 +835,15 @@ class NPC {
 
     r.shadow(this.x, this.y, 0.28, 0.24, 0.42);
 
-    const bob = Math.sin(this.walkAnim) * 1.4;
-    const swing = Math.sin(this.walkAnim * 1.5);
+    const bob = this.moving ? Math.sin(this.walkAnim) * 1.4 : Math.sin((this.idleT || 0) * 2.0) * 0.6;
+    const swing = this.moving ? Math.sin(this.walkAnim * 1.5) : 0;
 
     ctx.save();
-    ctx.translate(p.x, p.y - 2 * z);
-    ctx.scale(z, z);
+    // 脚底对齐地面锚点：腿部绘制到局部 y=16，故上移 16z（此前只上移 2z，脚陷进地里 14z）
+    ctx.translate(p.x, p.y - 16 * z);
+    // 朝向：等距图上屏幕横向分量决定面朝左右
+    const faceLeft = (Math.cos(this.rotation || 0) - Math.sin(this.rotation || 0)) < 0;
+    ctx.scale(z * (faceLeft ? -1 : 1), z);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
@@ -789,4 +990,4 @@ class NPC {
   }
 }
 
-module.exports = { NPC };
+module.exports = { NPC, NPC_JOBS };

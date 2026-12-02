@@ -48,6 +48,19 @@ class GameHUD {
 
     ctx.save();
 
+    // 尸潮红屏警报：整夜持续，随警报节奏明暗，营地耐久越低越刺眼
+    if (this.wave && this.wave.active) {
+      const pulse = 0.5 + 0.5 * Math.sin((this.gameTime || 0) * 5.2);
+      const low = shelter.hp / shelter.maxHp;
+      const a = 0.09 + pulse * 0.10 + (low < 0.4 ? (0.4 - low) * 0.4 : 0);
+      const alarm = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.18,
+        W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
+      alarm.addColorStop(0, 'rgba(150,12,8,0)');
+      alarm.addColorStop(1, 'rgba(198,22,12,' + Math.min(0.55, a).toFixed(3) + ')');
+      ctx.fillStyle = alarm;
+      ctx.fillRect(0, 0, W, H);
+    }
+
     // 受伤红屏
     if (this.hpFlash > 0.01) {
       const vg = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.22,
@@ -56,6 +69,21 @@ class GameHUD {
       vg.addColorStop(1, 'rgba(190,26,12,' + (0.5 * Math.min(1, this.hpFlash)) + ')');
       ctx.fillStyle = vg;
       ctx.fillRect(0, 0, W, H);
+    }
+
+    // 导弹爆炸白闪：短促叠加光，强化命中冲击感
+    if (this.blastFlash > 0.01) {
+      const k = Math.min(1, this.blastFlash);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const bg = ctx.createRadialGradient(W * 0.5, H * 0.5, 0,
+        W * 0.5, H * 0.5, Math.max(W, H) * 0.75);
+      bg.addColorStop(0, 'rgba(255,244,214,' + (0.42 * k) + ')');
+      bg.addColorStop(0.55, 'rgba(255,206,130,' + (0.22 * k) + ')');
+      bg.addColorStop(1, 'rgba(255,160,70,0)');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
     }
 
     // ---------- 顶部：天数 + 天气 + 时刻 ----------
@@ -162,8 +190,9 @@ class GameHUD {
     ctx.fillStyle = '#F1DFAF';
     ctx.fillText('基地', bc.x + bsz / 2, bc.y + bc.h * 0.8 + bdy);
 
-    // ---------- 右轨：布局 / 重开 / 开发者（与小地图同宽，统一风格） ----------
+    // ---------- 右轨：布局 / 沙盘 / 重开 / 开发者（与小地图同宽，统一风格） ----------
     this.drawHudChip(L.editChip, '🧩 布局');
+    this.drawHudChip(L.mapChip, '🗺 沙盘');
     this.drawHudChip(L.restartChip, '↻ 重开', { danger: true });
     this.drawHudChip(L.devChip, '🛠 开发者');
 
@@ -220,7 +249,7 @@ class GameHUD {
       ctx.font = UI.font(11, false, '"PingFang SC", sans-serif');
       ctx.fillStyle = 'rgba(247,238,218,0.92)';
       // 桌面端只保留操作键位，不再把触屏无关的说明塞满整条底栏
-      ctx.fillText('WASD 移动 · 空格 挖掘 · J 攻击 · E 交互 · B 基地 · L 布局 · F2 开发者 · M 静音', 18, L.H - 15);
+      ctx.fillText('WASD 移动 · 空格 挖掘 · J 攻击 · E 交互 · B 基地 · L 布局 · P 沙盘 · F2 开发者 · M 静音', 18, L.H - 15);
       ctx.restore();
     }
 
@@ -294,9 +323,10 @@ class GameHUD {
 
     const cx = x + size / 2, cy = y + size / 2;
     const R = size * 0.46;
-    // 小地图聚焦可探索半区（山脚 u=-5 ~ 地图边缘 u=150），分区更清楚
-    const U0 = -15, U1 = 155, VC = 70;
-    const kX = (2 * R) / 310;
+    // 小地图聚焦整座海岛（u/v 坐标覆盖外扩后的八个分区）
+    const U0 = -260, U1 = 320, VC = (U0 + U1) / 2;
+    const V0 = -300, V1 = 300;
+    const kX = (2 * R) / (V1 - V0);
     const kY = (2 * R) / (U1 - U0);
     const mp = (wx, wy) => ({
       x: cx + ((wx - wy) - 0) * kX,
@@ -621,8 +651,8 @@ class GameHUD {
     const killed = this.wave.killed || 0;
     const total = this.wave.total || (killed + this.wave.left);
     const text = phone
-      ? ('⚠ 尸潮 · 击杀 ' + killed + '/' + total)
-      : ('⚠ 尸潮来袭 · 击杀 ' + killed + ' / ' + total);
+      ? ('🚨 尸潮警报 · 击杀 ' + killed + '/' + total)
+      : ('🚨 尸潮警报 · 击杀 ' + killed + ' / ' + total);
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -637,6 +667,28 @@ class GameHUD {
     ctx.fillText(text, center.x, y + bh / 2);
 
     let below = y + bh;
+
+    // 营地守备：四类职业各自的夜间分工，让玩家知道谁在守营
+    const jobN = { builder: 0, medic: 0, guard: 0, supplier: 0 };
+    for (const n of (this.world.npcs || [])) {
+      if (n && n.isAlive && !n.isRecruited) {
+        const j = n.job || 'supplier';
+        if (jobN[j] != null) jobN[j]++;
+      }
+    }
+    if (jobN.builder + jobN.medic + jobN.guard + jobN.supplier > 0) {
+      const jh = phone ? 30 : 22;
+      const jt = '🔧' + jobN.builder + ' 抢修   🩺' + jobN.medic + ' 治疗   🎯' +
+        jobN.guard + ' 火力   📦' + jobN.supplier + ' 补给';
+      const jy = below + (phone ? 6 : 4);
+      UI.fit(ctx, jt, center.w - 24, phone ? 16 : 11, true);
+      const jw = Math.min(center.w, ctx.measureText(jt).width + 26);
+      this.chip(center.x - jw / 2, jy, jw, jh, 'rgba(46,24,14,0.84)', 'rgba(232,178,60,0.5)', 1.2, 10);
+      ctx.fillStyle = '#F3DDB0';
+      ctx.fillText(jt, center.x, jy + jh / 2);
+      below = jy + jh;
+    }
+
     // 尸王血条：与尸潮横幅同一条中轴，宽度受两列 HUD 限制，不压任务栏
     const boss = this.bossRef;
     if (boss && boss.isAlive) {

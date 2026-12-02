@@ -56,6 +56,8 @@ class World {
     this.trees = [];
     // 大地图分区（HUD 小地图与区域提示用）
     this.regionList = REGIONS;
+    // 当前所在区划（HUD 与沙盘据此高亮）
+    this.currentRegion = null;
 
     // 被拆除建筑留下的废墟
     this.rubble = [];
@@ -65,6 +67,8 @@ class World {
     this.destroyEvents = [];
     // 建筑/大型物件的破坏特效（爆炸、燃烧、余烬），世界坐标，临时存在
     this.destructionFx = [];
+    // 丧尸血迹：世界坐标地面贴花，3 分钟生命周期，可反复叠加
+    this.bloodStains = [];
 
     // 营地：栅栏 + 唯一入口（屏幕左下角）
     this.camp = null;

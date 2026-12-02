@@ -57,6 +57,8 @@ class RenderPipeline {
       if (this.ui.showGarage) this.drawGaragePanel();
       if (this.ui.showModelPanel) this.drawModelPanel();
       if (this.ui.confirmRestart) this.drawRestartConfirm();
+      // 海岛规划沙盘：全屏覆盖，放在所有面板之上
+      if (this.ui.showIslandMap) this.drawIslandMap();
     }
   }
 

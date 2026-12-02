@@ -113,7 +113,10 @@ function questManager() {
 
 assert.strictEqual(QUESTS[7].id, 'recruit3');
 assert.strictEqual(QUESTS[11].id, 'day10');
-assert.strictEqual(QUESTS.length, 12);
+// 海岛探索任务追加在主线之后：不改变既有任务索引，只延长目标链
+assert.strictEqual(QUESTS[12].id, 'explore4');
+assert.strictEqual(QUESTS[14].id, 'explore14');
+assert.strictEqual(QUESTS.length, 15);
 
 const q = questManager();
 q.addQuestProgress('recruit', 1);

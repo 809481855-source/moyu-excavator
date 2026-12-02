@@ -27,16 +27,35 @@ class CampEditor {
     this._editMsg = '';
   }
 
-  // 底部建筑选择栏的卡片位置
-  editorCards() {
+  // 底部建筑选择栏：建筑变多后自动换行，窄屏缩小卡片
+  cardBarRect() {
     const W = this.layout.W, H = this.layout.H;
     const n = this.world.campStructures.length;
-    const w = 64, h = 84, gap = 4;
-    const x0 = (W - (w * n + gap * (n - 1))) / 2;
-    const y = H - 92 - 96;
-    return this.world.campStructures.map((s, i) => ({
-      id: s.id, s: s, x: x0 + i * (w + gap), y: y, w: w, h: h
-    }));
+    const w = W < 460 ? 54 : 64, h = W < 460 ? 72 : 84, gap = 4;
+    const perRow = Math.max(1, Math.floor((W - 24) / (w + gap)));
+    const rows = Math.ceil(n / perRow);
+    const totalH = rows * h + (rows - 1) * gap;
+    return { w: w, h: h, gap: gap, perRow: perRow, rows: rows, totalH: totalH, top: H - 104 - totalH };
+  }
+
+  // 建筑选择卡片的屏幕位置
+  editorCards() {
+    const W = this.layout.W;
+    const bar = this.cardBarRect();
+    const n = this.world.campStructures.length;
+    return this.world.campStructures.map((s, i) => {
+      const row = Math.floor(i / bar.perRow);
+      const col = i % bar.perRow;
+      const rowN = Math.min(bar.perRow, n - row * bar.perRow);
+      const rowW = rowN * bar.w + (rowN - 1) * bar.gap;
+      const x0 = (W - rowW) / 2;
+      return {
+        id: s.id, s: s,
+        x: x0 + col * (bar.w + bar.gap),
+        y: bar.top + row * (bar.h + bar.gap),
+        w: bar.w, h: bar.h
+      };
+    });
   }
 
   onPointerDrag(pt) {
@@ -232,12 +251,12 @@ class CampEditor {
 
   // 旋转步进：15/30/45/60/90°，选中建筑后点一下按该角度转一步
   campAngleButtons() {
-    const W = this.layout.W, H = this.layout.H;
+    const W = this.layout.W;
     const degs = [15, 30, 45, 60, 90];
     const gap = 8, h = 36;
     const w = Math.min(78, Math.floor((W - 32 - gap * (degs.length - 1)) / degs.length));
     const x0 = (W - (w * degs.length + gap * (degs.length - 1))) / 2;
-    const y = Math.max(104, H - 92 - 96 - 46);
+    const y = Math.max(104, this.cardBarRect().top - 46);
     return degs.map((d, i) => ({ deg: d, x: x0 + i * (w + gap), y: y, w: w, h: h }));
   }
 

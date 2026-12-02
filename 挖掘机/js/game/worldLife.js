@@ -84,6 +84,8 @@ class WorldLife {
     if (this.updateDestructionFx) this.updateDestructionFx(dt);
     // 废墟碎块的推挤 / 摩擦 / 旋转
     if (this.updateRubblePhysics) this.updateRubblePhysics(dt);
+    // 地面血迹老化（3 分钟后消失）
+    if (this.updateBloodStains) this.updateBloodStains(dt);
 
     // 更新资源掉落
     for (const r of this.resourceDrops) {
@@ -94,12 +96,17 @@ class WorldLife {
     // 资源节点：挖掘机靠近自动采集，采完后原地再生
     this.updateResourceNodes(dt);
     
-    // 刷新丧尸
-    const spawnRate = this.weather === CONFIG.WEATHER.THUNDERSTORM || this.weather === CONFIG.WEATHER.ACID_RAIN ? 2 : 1;
-    this.zombieSpawnTimer -= dt * spawnRate;
-    if (this.zombieSpawnTimer <= 0) {
-      this.spawnZombies();
-      this.zombieSpawnTimer = 10 + Math.random() * 10;
+    // 刷新丧尸：白天不出动，只有入夜后野外才会重新聚起尸群
+    const nightNow = this.clock == null ? true : (this.clock >= 0.6 || this.clock < 0.04);
+    if (nightNow) {
+      const spawnRate = this.weather === CONFIG.WEATHER.THUNDERSTORM || this.weather === CONFIG.WEATHER.ACID_RAIN ? 2 : 1;
+      this.zombieSpawnTimer -= dt * spawnRate;
+      if (this.zombieSpawnTimer <= 0) {
+        this.spawnZombies();
+        this.zombieSpawnTimer = 10 + Math.random() * 10;
+      }
+    } else {
+      this.zombieSpawnTimer = Math.max(this.zombieSpawnTimer, 8);
     }
     
   }
@@ -352,6 +359,21 @@ class WorldLife {
       const dv = Math.max(-c.gateHalf, Math.min(c.gateHalf, (p.x - c.x) - (p.y - c.y)));
       const u = c.uMax + 5;
       p = this.clampToPlayArea(c.x + (u + dv) / 2, c.y + (u - dv) / 2);
+    }
+    // 落在建筑占地内的刷怪点整体偏移到空地，避免出生即穿模
+    if (this.pointInBuilding && this.pointInBuilding(p.x, p.y, 0.8)) {
+      const b = this.buildings.find(bb => {
+        const rot = -(bb.rotation || 0);
+        const dx = p.x - bb.x, dy = p.y - bb.y;
+        const cs = Math.cos(rot), sn = Math.sin(rot);
+        return Math.abs(dx * cs - dy * sn) < bb.sx / 2 + 0.8 &&
+               Math.abs(dx * sn + dy * cs) < bb.sy / 2 + 0.8;
+      });
+      if (b) {
+        const ang = Math.atan2(p.y - b.y, p.x - b.x) || 0.7;
+        const rad = Math.max(b.sx, b.sy) / 2 + 1.6;
+        p = this.clampToPlayArea(b.x + Math.cos(ang) * rad, b.y + Math.sin(ang) * rad);
+      }
     }
     const z = new Zombie(p.x, p.y, type || this.getRandomZombieType());
     this.zombies.push(z);
@@ -609,7 +631,7 @@ class WorldLife {
       this.destroyEvents.push({
         x: building.x, y: building.y, kind: building.type,
         tree: false, building: true, label: building.name, loot: loot,
-        explosion: true
+        explosion: true, size: building.size
       });
     }
   }
