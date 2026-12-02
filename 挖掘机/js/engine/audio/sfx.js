@@ -76,49 +76,197 @@ module.exports = {
     this._tone(t, 'sine', 880, 880, 0.12, 0.07);
     this._tone(t + 0.1, 'sine', 1320, 1320, 0.16, 0.06);
   },
-  // 金属撞击 / 建筑被砸碎
-  _sfx_metal() {
-    const t = this._now();
-    const partials = [[523, 0.16], [1180, 0.1], [1720, 0.07]];
-    for (let i = 0; i < partials.length; i++) {
-      this._tone(t, 'triangle', partials[i][0], partials[i][0] * 0.98, 0.35, partials[i][1]);
+  // ==========================================================
+  // 真实感音效：导弹 / 爆炸 / 撞击
+  // 实时合成的短音容易“电子味”，这里改成离线生成波形缓冲后播放：
+  // 冲击波、火球噪声、金属泛音、余震都按真实声学的层次叠加。
+  // ==========================================================
+  _newBuf(sec) {
+    const c = this.ctx;
+    const sr = c.sampleRate || 44100;
+    const n = Math.max(1, Math.floor(sr * sec));
+    const buf = c.createBuffer(1, n, sr);
+    return { buf: buf, d: buf.getChannelData(0), sr: sr, n: n };
+  },
+  _normBuf(b, peak) {
+    const d = b.d, n = b.n;
+    let m = 0.0001;
+    for (let i = 0; i < n; i++) { const v = Math.abs(d[i]); if (v > m) m = v; }
+    const k = (peak == null ? 0.95 : peak) / m;
+    for (let i = 0; i < n; i++) d[i] = Math.tanh(d[i] * k);
+    return b.buf;
+  },
+  _playSynth(name, gain, rate) {
+    try {
+      if (!this._sfxBuf) this._sfxBuf = {};
+      let buf = this._sfxBuf[name];
+      if (!buf) {
+        const fn = this['_build_' + name];
+        if (!fn) return;
+        buf = fn.call(this);
+        this._sfxBuf[name] = buf;
+      }
+      const c = this.ctx;
+      const s = c.createBufferSource();
+      s.buffer = buf;
+      s.playbackRate.value = (rate || 1) * (0.97 + Math.random() * 0.06);
+      const g = c.createGain();
+      g.gain.value = gain == null ? 1 : gain;
+      s.connect(g);
+      g.connect(this.sfxBus);
+      s.start();
+    } catch (e) { /* 合成失败不影响玩法 */ }
+  },
+  // 预生成合成缓冲（进游戏后台完成，避免首次开火时卡一帧）
+  _warmSynthSfx() {
+    if (!this.ctx) return;
+    if (!this._sfxBuf) this._sfxBuf = {};
+    const names = ['missile_launch', 'explosion', 'impact', 'metal_break', 'hit_vehicle', 'crush'];
+    for (const n of names) {
+      if (this._sfxBuf[n]) continue;
+      const fn = this['_build_' + n];
+      if (fn) this._sfxBuf[n] = fn.call(this);
     }
-    this._noise(t, 0.08, 0.14, 'highpass', 2500, 3000, 0.5);
   },
-  _sfx_metal_break() {
-    this._sfx_metal();
-    const t = this._now();
-    this._noise(t + 0.02, 0.5, 0.28, 'lowpass', 1200, 180, 0.7);
-    this._tone(t, 'sine', 90, 38, 0.4, 0.24);
+  // 导弹发射：点火爆响 + 固体燃料喷流噪声 + 低频推力 + 推进剂噼啪
+  _build_missile_launch() {
+    const b = this._newBuf(1.6);
+    const d = b.d, sr = b.sr, n = b.n;
+    let lp = 0, lp2 = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const nz = Math.random() * 2 - 1;
+      const ignite = Math.exp(-t * 52);
+      // 喷流噪声：先亮后闷，像是从发射筒里冲出来
+      const roarEnv = t < 0.035 ? t / 0.035 : Math.exp(-(t - 0.035) * 1.75);
+      const cut = 2400 * Math.exp(-t * 1.2) + 220;
+      const k = Math.max(0.002, Math.min(1, 2 * Math.PI * cut / sr));
+      lp += (nz - lp) * k;
+      lp2 += (lp - lp2) * k;
+      const thrust = Math.sin(2 * Math.PI * (98 - Math.min(58, t * 70)) * t) * Math.exp(-t * 7) * 0.95;
+      const crackle = Math.random() < 0.0018 ? (Math.random() * 2 - 1) * 0.7 : 0;
+      d[i] = lp2 * 1.25 * roarEnv + lp * 0.3 * roarEnv + thrust + nz * ignite * 0.55 + crackle;
+    }
+    return this._normBuf(b, 0.9);
   },
-  // 挖斗挥击 / 命中 / 击杀
+  // 爆炸：起爆裂纹 + 低频冲击波 + 火球宽带噪声 + 低频余震与回响
+  _build_explosion() {
+    const b = this._newBuf(2.0);
+    const d = b.d, sr = b.sr, n = b.n;
+    let lp = 0, lp2 = 0, rum = 0;
+    const rumK = Math.max(0.001, Math.min(1, 2 * Math.PI * 95 / sr));
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const nz = Math.random() * 2 - 1;
+      const crack = t < 0.1 ? nz * Math.exp(-t * 45) * 1.25 : 0;
+      // 冲击波：频率快速下扫的低频
+      const shock = (Math.sin(2 * Math.PI * (72 * Math.exp(-t * 1.6) + 24) * t) +
+        0.55 * Math.sin(2 * Math.PI * (128 * Math.exp(-t * 2.3) + 38) * t)) * Math.exp(-t * 2.5) * 1.15;
+      // 火球：噪声低通从亮到闷
+      const cut = 3000 * Math.exp(-t * 2.0) + 140;
+      const k = Math.max(0.002, Math.min(1, 2 * Math.PI * cut / sr));
+      lp += (nz - lp) * k;
+      lp2 += (lp - lp2) * k;
+      const body = (lp + lp2 * 0.85) * (t < 0.02 ? t / 0.02 : Math.exp(-(t - 0.02) * 1.1));
+      rum += (nz - rum) * rumK;
+      const tail = t > 0.16 ? Math.exp(-(t - 0.16) * 1.35) : 0;
+      const echo = t > 0.32 ? Math.exp(-(t - 0.32) * 2.1) * 0.4 : 0;
+      d[i] = crack + shock + body * 0.9 + rum * (tail * 0.9 + echo);
+    }
+    return this._normBuf(b, 0.95);
+  },
+  // 金属撞击：不谐和泛音（真实钢板不是纯音）+ 低频闷响 + 碎屑噪声
+  _build_impact() {
+    const b = this._newBuf(0.65);
+    const d = b.d, sr = b.sr, n = b.n;
+    const P = [[196, 0.5, 10], [437, 0.36, 13], [782, 0.24, 17], [1290, 0.15, 22], [2130, 0.09, 28]];
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const nz = Math.random() * 2 - 1;
+      let ring = 0;
+      for (let p = 0; p < P.length; p++) {
+        ring += Math.sin(2 * Math.PI * P[p][0] * t) * P[p][1] * Math.exp(-t * P[p][2]);
+      }
+      const thud = Math.sin(2 * Math.PI * 62 * t) * Math.exp(-t * 15) * 1.0;
+      const grit = nz * Math.exp(-t * 40) * 0.45;
+      d[i] = ring * 0.55 + thud + grit * 0.6;
+    }
+    return this._normBuf(b, 0.9);
+  },
+  // 建筑被砸碎：首击金属声 + 连续断裂的金属呻吟 + 塌落碎屑
+  _build_metal_break() {
+    const b = this._newBuf(1.1);
+    const d = b.d, sr = b.sr, n = b.n;
+    const hits = [[0, 1.0], [0.085, 0.62], [0.19, 0.42], [0.31, 0.26]];
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const nz = Math.random() * 2 - 1;
+      let s = 0;
+      for (let h = 0; h < hits.length; h++) {
+        const dt2 = t - hits[h][0];
+        if (dt2 < 0) continue;
+        const a = hits[h][1];
+        s += Math.sin(2 * Math.PI * 173 * dt2) * Math.exp(-dt2 * 12) * 0.42 * a;
+        s += Math.sin(2 * Math.PI * 523 * dt2) * Math.exp(-dt2 * 16) * 0.3 * a;
+        s += Math.sin(2 * Math.PI * 1180 * dt2) * Math.exp(-dt2 * 22) * 0.2 * a;
+        s += nz * Math.exp(-dt2 * 55) * 0.33 * a;
+      }
+      const rumble = Math.sin(2 * Math.PI * 54 * t) * Math.exp(-t * 3.2) * 0.55;
+      const debris = nz * Math.exp(-t * 3.0) * 0.18;
+      d[i] = s + rumble + debris;
+    }
+    return this._normBuf(b, 0.92);
+  },
+  // 车体被砸中：厚重金属闷击，比铲斗砸墙更低更钝
+  _build_hit_vehicle() {
+    const b = this._newBuf(0.6);
+    const d = b.d, sr = b.sr, n = b.n;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const nz = Math.random() * 2 - 1;
+      const low = Math.sin(2 * Math.PI * (58 * Math.exp(-t * 2.2) + 30) * t) * Math.exp(-t * 9) * 1.05;
+      const ring = (Math.sin(2 * Math.PI * 262 * t) * 0.32 + Math.sin(2 * Math.PI * 618 * t) * 0.2) * Math.exp(-t * 14);
+      const noise = nz * Math.exp(-t * 30) * 0.5;
+      d[i] = low + ring + noise;
+    }
+    return this._normBuf(b, 0.9);
+  },
+  // 履带碾碎：湿闷的骨肉碎裂 + 车体低频压过
+  _build_crush() {
+    const b = this._newBuf(0.55);
+    const d = b.d, sr = b.sr, n = b.n;
+    let lp = 0;
+    const k = Math.max(0.002, Math.min(1, 2 * Math.PI * 520 / sr));
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const nz = Math.random() * 2 - 1;
+      lp += (nz - lp) * k;
+      const burst = Math.exp(-t * 9) * (0.6 + 0.4 * Math.sin(2 * Math.PI * 37 * t));
+      const thud = Math.sin(2 * Math.PI * 66 * t) * Math.exp(-t * 12) * 0.8;
+      d[i] = lp * burst * 1.1 + thud + nz * Math.exp(-t * 26) * 0.2;
+    }
+    return this._normBuf(b, 0.85);
+  },
   // 建筑 / 大型车辆彻底破坏时的爆炸
   _sfx_explosion() {
-    const t = this._now();
-    this._tone(t, 'sine', 108, 30, 0.9, 0.5);
-    this._tone(t + 0.02, 'triangle', 74, 28, 0.7, 0.34);
-    this._noise(t, 0.7, 0.42, 'lowpass', 1900, 160, 0.9);
-    this._noise(t + 0.1, 0.5, 0.22, 'bandpass', 950, 300, 0.7);
-    this._tone(t + 0.4, 'sine', 58, 24, 0.55, 0.16);
+    this._playSynth('explosion', 0.55);
   },
-  // 导弹发射：火药喷燃的短促爆响 + 上升呼啸
+  // 导弹发射
   _sfx_missile_launch() {
-    const t = this._now();
-    this._noise(t, 0.28, 0.34, 'bandpass', 620, 2200, 1.1);
-    this._tone(t, 'sawtooth', 150, 420, 0.3, 0.1);
-    this._tone(t + 0.04, 'sine', 90, 48, 0.24, 0.2);
+    this._playSynth('missile_launch', 0.5);
   },
-  // 导弹命中：更沉的低频冲击 + 撕裂噪声 + 余震回响
+  // 导弹命中：同一套爆炸素材，压低音高让听感更沉
   _sfx_missile_boom() {
-    const t = this._now();
-    this._tone(t, 'sine', 96, 26, 0.85, 0.62);
-    this._tone(t + 0.01, 'triangle', 66, 22, 0.65, 0.4);
-    this._noise(t, 0.55, 0.55, 'lowpass', 2600, 140, 0.8);
-    this._noise(t + 0.03, 0.32, 0.34, 'bandpass', 1250, 320, 0.7);
-    this._noise(t + 0.16, 0.5, 0.18, 'highpass', 1800, 900, 0.6);
-    this._tone(t + 0.32, 'sine', 52, 20, 0.7, 0.2);
-    this._tone(t + 0.5, 'sine', 44, 18, 0.6, 0.12);
+    this._playSynth('explosion', 0.62, 0.9);
   },
+  // 金属撞击 / 建筑被砸碎
+  _sfx_metal() {
+    this._playSynth('impact', 0.32);
+  },
+  _sfx_metal_break() {
+    this._playSynth('metal_break', 0.42);
+  },
+  // 挖斗挥击 / 命中 / 击杀
   _sfx_swing() { this._noise(this._now(), 0.2, 0.12, 'bandpass', 420, 1600, 1.4); },
   _sfx_hit() {
     const t = this._now();
@@ -132,9 +280,7 @@ module.exports = {
   },
   // 履带碾压
   _sfx_crush() {
-    const t = this._now();
-    this._tone(t, 'sine', 70, 30, 0.3, 0.3);
-    this._noise(t, 0.32, 0.26, 'lowpass', 900, 120, 0.6);
+    this._playSynth('crush', 0.5);
   },
   // 拾取 / 搜刮 / 卸货
   _sfx_pickup() {
@@ -264,9 +410,7 @@ module.exports = {
     this._tone(t + 0.16, 'square', 560, 560, 0.16, 0.05);
   },
   _sfx_hit_vehicle() {
-    const t = this._now();
-    this._tone(t, 'sawtooth', 160, 70, 0.2, 0.14);
-    this._noise(t, 0.2, 0.2, 'bandpass', 1100, 400, 0.9);
+    this._playSynth('hit_vehicle', 0.55);
   },
   _sfx_zombie_attack() {
     const t = this._now();

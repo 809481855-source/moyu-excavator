@@ -13,219 +13,185 @@ module.exports = {
   install(Target) {
     Object.defineProperties(Target.prototype, Object.getOwnPropertyDescriptors({
   // ==========================================================
-  // 挖掘机柴油引擎声
-  // 优先播放真实采样（线上音效，见 ENGINE_PATH）；解码失败自动退回合成引擎
-  // 只有开动（移动）或挖掘作业时才明显轰鸣，停车基本安静。
+  // 挖掘机柴油引擎声（程序化重建）
+  //  - 引擎：四缸柴油点火脉冲 + 排气低通 + 燃烧噪声 + 机械敲击 + 涡轮细音
+  //  - 行走：履带低频滚动 + 链节金属敲击，随行驶状态单独控制
+  // 全部离线合成到循环缓冲里，避免锯齿味电子音，也更接近真实机声。
   // ==========================================================
   _startEngine() {
-    if (this._startSampledEngine()) return;
     this._startSynthEngine();
   },
-  // 真实采样：解码 → 循环播放 → 低通 → 音量门控（播放速率随油门）
-  _startSampledEngine() {
-    const c = this.ctx;
-    if (!c || !c.decodeAudioData) return false;
-    let ab = null;
-    try { ab = b64ToArrayBuffer(engineSource()); } catch (e) { return false; }
-    if (!ab) return false;
-
-    let settled = false;
-    const fail = () => {
-      if (settled) return;
-      settled = true;
-      this._startSynthEngine();
-    };
-    const ok = (buf) => {
-      if (settled || !buf) return;
-      settled = true;
-      try {
-        const out = c.createGain();
-        out.gain.value = 0.0001;
-        out.connect(this.engBus);
-
-        // 只做柔化，保留真实录音的质感
-        const lp = c.createBiquadFilter();
-        lp.type = 'lowpass';
-        lp.frequency.value = 1400;
-        lp.Q.value = 0.4;
-        lp.connect(out);
-
-        const src = c.createBufferSource();
-        src.buffer = buf;
-        src.loop = true;
-        src.connect(lp);
-        try { src.playbackRate.value = 0.9; } catch (e) { /* ignore */ }
-        try { src.start(0); } catch (e) { src.start(); }
-        this.engine = { out, lp, src, sample: true };
-      } catch (e) {
-        this._startSynthEngine();
-      }
-    };
-    try {
-      const p = c.decodeAudioData(ab, ok, fail);
-      if (p && p.then) p.then(ok, fail);
-    } catch (e) {
-      fail();
-      return false;
+  // 两级一阶低通的系数（按采样率折算）
+  _lpCoef(hz, sr) {
+    return Math.max(0.0005, Math.min(1, 2 * Math.PI * hz / sr));
+  },
+  // 柴油机循环缓冲：点火脉冲 → 排气腔体 → 饱和，首尾交叉淡化保证无缝
+  _buildDieselBuffer(c) {
+    const sr = c.sampleRate || 44100;
+    const dur = 2.0;
+    const n = Math.floor(sr * dur);
+    const buf = c.createBuffer(1, n, sr);
+    const d = buf.getChannelData(0);
+    // 参考转速 1100rpm、四缸四冲程 → 点火频率 36.5Hz（2 秒 73 个循环，正好首尾相接）
+    const fire = 36.5;
+    const kLow = this._lpCoef(210, sr);      // 排气低通
+    const kRumble = this._lpCoef(62, sr);    // 机体低频
+    const kKnock = this._lpCoef(2600, sr);   // 机械敲击的高频包络
+    let lpA = 0, lpB = 0, rum1 = 0, rum2 = 0, knockLp = 0;
+    let phase = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      phase += fire / sr;
+      if (phase >= 1) phase -= 1;
+      // 点火压力脉冲：陡升缓降，越靠前越强
+      const env = Math.exp(-phase * 13);
+      // 每循环的燃烧差异（多缸不完全同步），用缓慢调制模拟
+      const cycle = Math.floor(t * fire);
+      const jitter = 0.9 + 0.1 * Math.sin(cycle * 2.17);
+      const pulse = env * jitter;
+      // 排气声：脉冲经过低通变成有厚度的“咚咚”，两级一阶接近二阶
+      lpA += (pulse - lpA) * kLow;
+      lpB += (lpA - lpB) * kLow;
+      // 机体共振：更低一档的底子
+      rum1 += (pulse - rum1) * kRumble;
+      rum2 += (rum1 - rum2) * kRumble;
+      // 燃烧的宽频噪声只在脉冲前沿出现，形成“哒”的粗糙感
+      const nz = (Math.random() * 2 - 1) * Math.pow(env, 3.2);
+      knockLp += (nz - knockLp) * kKnock;
+      // 机械敲击（喷油/气门）：高频、极短
+      const tick = (Math.random() * 2 - 1) * Math.pow(env, 9) * 0.5;
+      let s = lpB * 1.25 + rum2 * 1.1 + knockLp * 0.5 + tick * 0.35;
+      // 轻微饱和，像从消音器里挤出来的声音
+      s = Math.tanh(s * 1.7) * 0.72;
+      d[i] = s;
     }
-    return true;
+    this._seamFade(d, sr, 0.06);
+    return buf;
   },
-  // 生成圆润的脉冲波：谐波按 1/n^decay 衰减，偶数谐波稍弱
-  _enginePulseWave(c, n, decay) {
-    if (!c.createPeriodicWave) return null;
-    try {
-      const real = new Float32Array(n + 1);
-      const imag = new Float32Array(n + 1);
-      for (let i = 1; i <= n; i++) {
-        imag[i] = Math.pow(1 / i, decay) * (i % 2 === 0 ? 0.72 : 1);
-      }
-      return c.createPeriodicWave(real, imag);
-    } catch (e) { return null; }
+  // 履带行走循环缓冲：低频滚动 + 按链节节奏的金属敲击
+  _buildTrackBuffer(c) {
+    const sr = c.sampleRate || 44100;
+    const dur = 2.0;
+    const n = Math.floor(sr * dur);
+    const buf = c.createBuffer(1, n, sr);
+    const d = buf.getChannelData(0);
+    const link = 15;                 // 参考链节频率 15 次/秒
+    const kRumble = this._lpCoef(120, sr);
+    let rum = 0, brown = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      // 棕噪声做滚动轰鸣，低通压掉刺耳的高频
+      brown += (Math.random() * 2 - 1) * 0.06;
+      if (brown > 1) brown = 1; else if (brown < -1) brown = -1;
+      rum += (brown - rum) * kRumble;
+      // 链节撞击：短促金属声 + 尾音
+      const ph = (t * link) % 1;
+      const hit = ph < 0.12 ? Math.exp(-ph * 34) : 0;
+      const metal = Math.sin(2 * Math.PI * (2450 + 380 * Math.sin(link * t)) * t) * hit * 0.5
+        + Math.sin(2 * Math.PI * 3720 * t) * Math.exp(-ph * 46) * 0.28;
+      const clack = (Math.random() * 2 - 1) * Math.exp(-ph * 60) * 0.5;
+      let s = rum * 1.5 + (metal + clack) * 0.55;
+      s = Math.tanh(s * 1.5) * 0.62;
+      d[i] = s;
+    }
+    this._seamFade(d, sr, 0.06);
+    return buf;
   },
-  // 合成引擎（兜底）：缸内爆发脉冲 + 缸体共振 + 极轻进气噪声 + 负载细音
-  // 不用高 Q 谐振，避免锯齿味“沙沙”声。
+  // 循环缓冲首尾交叉淡化，消除接缝爆音
+  _seamFade(d, sr, sec) {
+    const k = Math.max(2, Math.floor(sr * sec));
+    const n = d.length;
+    for (let i = 0; i < k; i++) {
+      const a = i / k;
+      d[i] = d[i] * a + d[n - k + i] * (1 - a);
+    }
+  },
   _startSynthEngine() {
-
     const c = this.ctx;
+    if (!c) return;
     const out = c.createGain();
     out.gain.value = 0.0001;
     out.connect(this.engBus);
 
-    // 缸内爆发：两组略微失谐，像多缸点火不完全同步，声音更厚
-    const wave = this._enginePulseWave(c, 14, 1.9);
-    const mkFire = (detune, gain) => {
-      const o = c.createOscillator();
-      if (wave) {
-        try { o.setPeriodicWave(wave); } catch (e) { o.type = 'triangle'; }
-      } else {
-        o.type = 'triangle';
-      }
-      o.detune.value = detune;
-      o.frequency.value = 27;
-      const g = c.createGain();
-      g.gain.value = gain;
-      o.connect(g);
-      return { o: o, g: g };
-    };
-    const f1 = mkFire(0, 0.52);
-    const f2 = mkFire(9, 0.3);
-
-    // 低通只做柔化，不做高 Q 谐振（谐振会把排气声染成刺耳的沙响）
+    // 引擎总线：低通随油门打开，听起来更“通”
     const lp = c.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.value = 320;
-    lp.Q.value = 0.6;
-    f1.g.connect(lp);
-    f2.g.connect(lp);
+    lp.Q.value = 0.5;
+    lp.connect(out);
 
-    // 缸体低频共振（柴油机那种“压得住”的低频底子）
-    const block = c.createOscillator();
-    block.type = 'sine';
-    block.frequency.value = 13.5;
-    const blockG = c.createGain();
-    blockG.gain.value = 0.45;
-    block.connect(blockG);
-    blockG.connect(out);
+    const src = c.createBufferSource();
+    src.buffer = this._buildDieselBuffer(c);
+    src.loop = true;
+    src.playbackRate.value = 0.8;
+    src.connect(lp);
+    try { src.start(0); } catch (e) { try { src.start(); } catch (e2) { /* ignore */ } }
 
-    // 极轻的进气/排气呼吸声：重度低通，只保留低频气流，不会出现嘶嘶声
-    const air = c.createBufferSource();
-    air.buffer = this.noiseWhite;
-    air.loop = true;
-    const airLp = c.createBiquadFilter();
-    airLp.type = 'lowpass';
-    airLp.frequency.value = 380;
-    airLp.Q.value = 0.5;
-    const airG = c.createGain();
-    airG.gain.value = 0.0001;
-    air.connect(airLp);
-    airLp.connect(airG);
-    airG.connect(out);
+    // 履带行走声：单独一路，静止时关闭
+    const trackOut = c.createGain();
+    trackOut.gain.value = 0.0001;
+    trackOut.connect(this.engBus);
+    const trackLp = c.createBiquadFilter();
+    trackLp.type = 'lowpass';
+    trackLp.frequency.value = 900;
+    trackLp.Q.value = 0.4;
+    const trackSrc = c.createBufferSource();
+    trackSrc.buffer = this._buildTrackBuffer(c);
+    trackSrc.loop = true;
+    trackSrc.playbackRate.value = 0.9;
+    trackSrc.connect(trackLp);
+    trackLp.connect(trackOut);
+    try { trackSrc.start(0); } catch (e) { try { trackSrc.start(); } catch (e2) { /* ignore */ } }
 
-    // 涡轮 / 液压的细高频：只在带负荷时轻轻垫一层，增加清晰度
+    // 液压 / 涡轮细音：只在挖掘作业时垫一层
     const whine = c.createOscillator();
     whine.type = 'sine';
-    whine.frequency.value = 860;
+    whine.frequency.value = 880;
     const whineG = c.createGain();
     whineG.gain.value = 0.0001;
     whine.connect(whineG);
     whineG.connect(out);
+    whine.start();
 
-    // 极慢的失谐抖动，让轰鸣不是死板的电子音
-    const wob = c.createOscillator();
-    wob.type = 'sine';
-    wob.frequency.value = 0.8;
-    const wobG = c.createGain();
-    wobG.gain.value = 5;
-    wob.connect(wobG);
-    try { wobG.connect(f1.o.detune); wobG.connect(f2.o.detune); } catch (e) { /* ignore */ }
-
-    lp.connect(out);
-
-    f1.o.start(); f2.o.start(); block.start(); air.start(); whine.start(); wob.start();
-    this.engine = { out, f1, f2, lp, block, blockG, airG, whine, whineG };
+    this.engine = { out, lp, src, trackOut, trackLp, trackSrc, whine, whineG };
   },
   _updateEngine(dt, st, on) {
     const e = this.engine;
     if (!e) return;
-    if (e.sample) { this._updateSampledEngine(dt, st, on, e); return; }
 
     const moving = on && !!st.moving;
     const working = on && (!!st.digging || !!st.attacking);
-    let target = 0;
+    // 真实挖掘机只要着车就有怠速声，行走时转速拉满，作业时略低于行走
+    let target = on ? 0.3 : 0;
     if (moving) target = 1;
-    else if (working) target = 0.85;
-    if (on && st.panel) target *= 0.25;
-    if (on && st.fuel < 0.16) target *= 0.7;
-
-    // 踩油门：起步抬得快，收油回落慢，像带着负荷的柴油机
-    const rate = target > this._engThrottle ? 5.5 : 2.6;
-    this._engThrottle += (target - this._engThrottle) * Math.min(1, dt * rate);
-    const th = this._engThrottle;
-
-    // 停车不走 → 基本无声；开动/作业才有明显轰鸣
-    const level = th > 0.02 ? (0.10 + th * 0.34) : 0.0001;
-    this._smooth(e.out.gain, level, 0.12);
-
-    // 缸频：怠速约 800rpm，全负荷约 1750rpm（四缸四冲程 = rpm/60×2）
-    const fire = 26.7 + th * 31.5;
-    this._smooth(e.f1.o.frequency, fire, 0.08);
-    this._smooth(e.f2.o.frequency, fire * 1.004, 0.08);
-    this._smooth(e.block.frequency, fire * 0.5, 0.1);
-    this._smooth(e.lp.frequency, 260 + th * 480, 0.1);
-    this._smooth(e.blockG.gain, 0.42 + th * 0.34, 0.12);
-
-    // 进气低频只在明显带负荷时出现，音量很低
-    this._smooth(e.airG.gain, th > 0.35 ? 0.010 + th * 0.022 : 0.0001, 0.2);
-
-    // 液压/涡轮细音：挖掘、攻击时更明显
-    const wl = working ? 0.013 : (th > 0.6 ? 0.006 : 0.0001);
-    this._smooth(e.whineG.gain, wl, 0.2);
-    this._smooth(e.whine.frequency, 780 + th * 420 + (working ? 120 : 0), 0.3);
-  },
-  // 采样引擎：油门决定播放速率（音高/转速）与音量门控，静止时几乎无声
-  _updateSampledEngine(dt, st, on, e) {
-    const moving = on && !!st.moving;
-    const working = on && (!!st.digging || !!st.attacking);
-    let target = 0;
-    if (moving) target = 1;
-    else if (working) target = 0.8;
-    if (on && st.panel) target *= 0.25;
-    if (on && st.fuel < 0.16) target *= 0.7;
+    else if (working) target = 0.78;
+    if (on && st.panel) target *= 0.32;
+    if (on && st.fuel < 0.16) target *= 0.72;
 
     // 起步抬得快，收油回落慢，像带着负荷的柴油机
-    const rate = target > this._engThrottle ? 5.5 : 2.6;
+    const rate = target > this._engThrottle ? 4.8 : 2.0;
     this._engThrottle += (target - this._engThrottle) * Math.min(1, dt * rate);
     const th = this._engThrottle;
 
-    // 停车不走 → 基本无声；开动/作业才有明显轰鸣
-    const level = th > 0.02 ? (0.12 + th * 0.52) : 0.0001;
-    this._smooth(e.out.gain, level, 0.12);
+    // 引擎音量：怠速可闻、行走明显轰鸣
+    const level = on ? (0.055 + th * 0.34) : 0.0001;
+    this._smooth(e.out.gain, level, 0.14);
 
-    // 转速：怠速 0.86 → 满负荷 1.16
-    if (e.src) this._smooth(e.src.playbackRate, 0.86 + th * 0.3, 0.15);
+    // 转速：怠速约 0.80（≈875rpm）→ 满负荷 1.5（≈1640rpm）
+    this._smooth(e.src.playbackRate, 0.8 + th * 0.7, 0.12);
+    // 油门越大排气越“开”，声音更亮
+    this._smooth(e.lp.frequency, 260 + th * 520, 0.12);
 
-    // 油门越大越“开口”，声音更亮更实
-    this._smooth(e.lp.frequency, 1200 + th * 2800, 0.18);
+    // 履带：只在行走时出现，滚动 + 链节敲击（音量压住，不盖过引擎）
+    const trackTarget = moving ? (0.105 + th * 0.24) : 0.0001;
+    this._smooth(e.trackOut.gain, trackTarget, moving ? 0.1 : 0.24);
+    this._smooth(e.trackSrc.playbackRate, 0.82 + th * 0.55, 0.14);
+    this._smooth(e.trackLp.frequency, 620 + th * 620, 0.15);
+
+    // 液压细音：挖掘、攻击时更明显
+    const wl = working ? 0.012 : (th > 0.7 ? 0.004 : 0.0001);
+    this._smooth(e.whineG.gain, wl, 0.2);
+    this._smooth(e.whine.frequency, 820 + th * 320 + (working ? 90 : 0), 0.3);
   },
   // ==========================================================
   // 每帧更新（由 GameManager 调用）

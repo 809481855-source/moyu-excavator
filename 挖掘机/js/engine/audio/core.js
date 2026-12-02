@@ -207,6 +207,8 @@ module.exports = {
     this._startFileBgm();
     this._bgmFallback = 4;
     this._startEngine();
+    // 预热导弹/爆炸/撞击的合成缓冲，避免首次触发时现场生成造成卡顿
+    setTimeout(() => { try { this._warmSynthSfx(); } catch (e) { /* ignore */ } }, 500);
   },
   // ==========================================================
   // 文件背景音乐（优先）：小游戏用 InnerAudioContext，浏览器用 Audio
