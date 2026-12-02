@@ -24,18 +24,27 @@ function bgmSource() {
   return BGM_PATH;
 }
 
-// ---------------- 挖掘机引擎声采样 ----------------
-// 素材：Pixabay「Excavator」（Sound Effects License，免费商用）
-// 已裁成 7.7 秒无缝循环、32kHz 单声道 56kbps，约 53KB
-const ENGINE_PATH = 'assets/audio/engine.mp3';
+// ---------------- 挖掘机引擎 / 撞击 / 撞毁 音效采样 ----------------
+// 素材：Freesound CC0（可商用、无需署名）
+//  engine_loop：SieuAmThanh「Động Cơ Xe Cần Cẩu - Excavator Engine」截取稳定运转段
+//  metal_hit / metal_hit2：adgawrhbshbffsfgvsrf「Light Metal Impacts」两次重击
+//  wreck：greyfeather「building collapse / demolition」
+// 已裁切、单声道 24kHz、响度归一
+const ENGINE_PATH = 'assets/audio/engine_loop.mp3';
+const METAL_HIT_PATH = 'assets/audio/metal_hit.mp3';
+const METAL_HIT2_PATH = 'assets/audio/metal_hit2.mp3';
+const WRECK_PATH = 'assets/audio/wreck.mp3';
 
 // 优先取内联模块里的 data URI（单文件 HTML 也能出声），否则退回相对路径
-function engineSource() {
+function sampleSource(p) {
   try {
-    const m = require('../../assets/audio/inline.js');
-    if (m && m[ENGINE_PATH]) return m[ENGINE_PATH];
+    const m = require('../../../assets/audio/inline.js');
+    if (m && m[p]) return m[p];
   } catch (e) { /* ignore */ }
   return null;
+}
+function engineSource() {
+  return sampleSource(ENGINE_PATH);
 }
 
 // base64 / data URI → ArrayBuffer（不依赖 atob，小游戏里也能用）
@@ -120,6 +129,7 @@ const PLUCK_NOTES = [220.00, 261.63, 293.66, 329.63, 392.00, 440.00, 523.25];
 module.exports = {
   AUDIO_KEY, VOLUME_KEY, MUSIC_KEY, ENGINE_KEY,
   BGM_PATH, BGM_VOLUME, ENGINE_PATH,
+  METAL_HIT_PATH, METAL_HIT2_PATH, WRECK_PATH, sampleSource,
   bgmSource, engineSource, b64ToArrayBuffer,
   readVol, writeVol, readMuted, writeMuted, createAudioContext,
   SFX_GAP, CHORDS, PLUCK_NOTES

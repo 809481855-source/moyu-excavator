@@ -2,6 +2,7 @@
 const {
   AUDIO_KEY, VOLUME_KEY, MUSIC_KEY, ENGINE_KEY,
   BGM_PATH, BGM_VOLUME, ENGINE_PATH,
+  METAL_HIT_PATH, METAL_HIT2_PATH, WRECK_PATH, sampleSource,
   bgmSource, engineSource, b64ToArrayBuffer,
   readVol, writeVol, readMuted, writeMuted, createAudioContext,
   SFX_GAP, CHORDS, PLUCK_NOTES
@@ -117,7 +118,7 @@ module.exports = {
       s.start();
     } catch (e) { /* 合成失败不影响玩法 */ }
   },
-  // 预生成合成缓冲（进游戏后台完成，避免首次开火时卡一帧）
+  // 预生成合成缓冲、预解码采样（进游戏后台完成，避免首次触发时卡一帧）
   _warmSynthSfx() {
     if (!this.ctx) return;
     if (!this._sfxBuf) this._sfxBuf = {};
@@ -127,6 +128,59 @@ module.exports = {
       const fn = this['_build_' + n];
       if (fn) this._sfxBuf[n] = fn.call(this);
     }
+    // 真实采样预解码
+    this._loadSample(METAL_HIT_PATH);
+    this._loadSample(METAL_HIT2_PATH);
+    this._loadSample(WRECK_PATH);
+  },
+  // ---------- 真实录音采样：解码缓存 + 播放 ----------
+  _loadSample(path, cb) {
+    if (!this._samples) this._samples = {};
+    const cached = this._samples[path];
+    if (cached) {
+      if (cached.buf) { if (cb) cb(cached.buf); }
+      else if (cb) cached.cbs.push(cb);
+      return;
+    }
+    const item = { buf: null, cbs: cb ? [cb] : [] };
+    this._samples[path] = item;
+    const done = (b) => {
+      if (!b) return;
+      item.buf = b;
+      const list = item.cbs;
+      item.cbs = [];
+      for (const f of list) f(b);
+    };
+    try {
+      const ab = b64ToArrayBuffer(sampleSource(path));
+      if (!ab) return;
+      const p = this.ctx.decodeAudioData(ab, done, () => {});
+      if (p && p.then) p.then(done, () => {});
+    } catch (e) { /* 解码失败则静默，不影响玩法 */ }
+  },
+  _playSample(path, gain, rate, lowpassHz) {
+    this._loadSample(path, (buf) => {
+      try {
+        const c = this.ctx;
+        const s = c.createBufferSource();
+        s.buffer = buf;
+        s.playbackRate.value = rate || 1;
+        const g = c.createGain();
+        g.gain.value = gain == null ? 0.6 : gain;
+        s.connect(g);
+        let tail = g;
+        if (lowpassHz) {
+          const f = c.createBiquadFilter();
+          f.type = 'lowpass';
+          f.frequency.value = lowpassHz;
+          f.Q.value = 0.6;
+          g.connect(f);
+          tail = f;
+        }
+        tail.connect(this.sfxBus);
+        s.start();
+      } catch (e) { /* ignore */ }
+    });
   },
   // 导弹发射：点火爆响 + 固体燃料喷流噪声 + 低频推力 + 推进剂噼啪
   _build_missile_launch() {
@@ -259,12 +313,14 @@ module.exports = {
   _sfx_missile_boom() {
     this._playSynth('explosion', 0.62, 0.9);
   },
-  // 金属撞击 / 建筑被砸碎
+  // 真实录音：金属撞击（每击带轻微随机音高，避免机械重复）
   _sfx_metal() {
-    this._playSynth('impact', 0.32);
+    this._playSample(METAL_HIT_PATH, 0.65, 0.96 + Math.random() * 0.12, 9000);
   },
+  // 真实录音：建筑 / 物件被撞毁的塌落声，叠一记金属重击做起点
   _sfx_metal_break() {
-    this._playSynth('metal_break', 0.42);
+    this._playSample(WRECK_PATH, 0.72, 0.96 + Math.random() * 0.06, 8000);
+    this._playSample(METAL_HIT2_PATH, 0.35, 0.9 + Math.random() * 0.08, 6000);
   },
   // 挖斗挥击 / 命中 / 击杀
   _sfx_swing() { this._noise(this._now(), 0.2, 0.12, 'bandpass', 420, 1600, 1.4); },
@@ -410,7 +466,7 @@ module.exports = {
     this._tone(t + 0.16, 'square', 560, 560, 0.16, 0.05);
   },
   _sfx_hit_vehicle() {
-    this._playSynth('hit_vehicle', 0.55);
+    this._playSample(METAL_HIT2_PATH, 0.55, 0.78 + Math.random() * 0.06, 4200);
   },
   _sfx_zombie_attack() {
     const t = this._now();

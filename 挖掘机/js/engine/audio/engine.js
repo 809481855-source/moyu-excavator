@@ -2,7 +2,7 @@
 const {
   AUDIO_KEY, VOLUME_KEY, MUSIC_KEY, ENGINE_KEY,
   BGM_PATH, BGM_VOLUME, ENGINE_PATH,
-  bgmSource, engineSource, b64ToArrayBuffer,
+  bgmSource, engineSource, sampleSource, b64ToArrayBuffer,
   readVol, writeVol, readMuted, writeMuted, createAudioContext,
   SFX_GAP, CHORDS, PLUCK_NOTES
 } = require('./shared.js');
@@ -13,13 +13,82 @@ module.exports = {
   install(Target) {
     Object.defineProperties(Target.prototype, Object.getOwnPropertyDescriptors({
   // ==========================================================
-  // 挖掘机柴油引擎声（程序化重建）
-  //  - 引擎：四缸柴油点火脉冲 + 排气低通 + 燃烧噪声 + 机械敲击 + 涡轮细音
-  //  - 行走：履带低频滚动 + 链节金属敲击，随行驶状态单独控制
-  // 全部离线合成到循环缓冲里，避免锯齿味电子音，也更接近真实机声。
+  // 挖掘机柴油引擎声
+  // 优先播放真实录音采样（Freesound CC0），解码失败才退回程序化合成
   // ==========================================================
   _startEngine() {
+    if (this._startSampledEngine()) return;
     this._startSynthEngine();
+  },
+  // 采样缓冲首尾交叉淡化，循环时不会“咔哒”
+  _makeSeamless(buf, fadeSec) {
+    const c = this.ctx;
+    const sr = buf.sampleRate || 44100;
+    const n = buf.length;
+    const f = Math.max(2, Math.min(Math.floor(sr * (fadeSec || 0.35)), Math.floor(n * 0.3)));
+    const out = c.createBuffer(1, n - f, sr);
+    const src = buf.getChannelData(0);
+    const dst = out.getChannelData(0);
+    for (let i = 0; i < n - f; i++) dst[i] = src[i];
+    for (let i = 0; i < f; i++) {
+      const a = i / f;
+      dst[i] = src[i] * a + src[n - f + i] * (1 - a);
+    }
+    return out;
+  },
+  // 真实录音：循环播放 + 低通 + 油门控制转速，行走/作业时明显、怠速低沉
+  _startSampledEngine() {
+    const c = this.ctx;
+    if (!c || !c.decodeAudioData) return false;
+    let ab = null;
+    try { ab = b64ToArrayBuffer(engineSource()); } catch (e) { return false; }
+    if (!ab) return false;
+    let settled = false;
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      this._startSynthEngine();
+    };
+    const ok = (buf) => {
+      if (settled || !buf) return;
+      settled = true;
+      try {
+        const out = c.createGain();
+        out.gain.value = 0.0001;
+        out.connect(this.engBus);
+        const lp = c.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 1600;
+        lp.Q.value = 0.5;
+        lp.connect(out);
+        const src = c.createBufferSource();
+        src.buffer = this._makeSeamless(buf, 0.35);
+        src.loop = true;
+        src.playbackRate.value = 0.9;
+        src.connect(lp);
+        try { src.start(0); } catch (e) { try { src.start(); } catch (e2) { /* ignore */ } }
+        // 液压细音仍用合成垫一层，挖掘时更接近真机动作声
+        const whine = c.createOscillator();
+        whine.type = 'sine';
+        whine.frequency.value = 900;
+        const whineG = c.createGain();
+        whineG.gain.value = 0.0001;
+        whine.connect(whineG);
+        whineG.connect(out);
+        whine.start();
+        this.engine = { out, lp, src, whine, whineG, sample: true };
+      } catch (e) {
+        this._startSynthEngine();
+      }
+    };
+    try {
+      const p = c.decodeAudioData(ab, ok, fail);
+      if (p && p.then) p.then(ok, fail);
+    } catch (e) {
+      fail();
+      return false;
+    }
+    return true;
   },
   // 两级一阶低通的系数（按采样率折算）
   _lpCoef(hz, sr) {
@@ -158,6 +227,7 @@ module.exports = {
   _updateEngine(dt, st, on) {
     const e = this.engine;
     if (!e) return;
+    if (e.sample) { this._updateSampledEngine(dt, st, on, e); return; }
 
     const moving = on && !!st.moving;
     const working = on && (!!st.digging || !!st.attacking);
@@ -192,6 +262,29 @@ module.exports = {
     const wl = working ? 0.012 : (th > 0.7 ? 0.004 : 0.0001);
     this._smooth(e.whineG.gain, wl, 0.2);
     this._smooth(e.whine.frequency, 820 + th * 320 + (working ? 90 : 0), 0.3);
+  },
+  // 采样引擎：油门决定播放速率（转速）与音量，怠速低沉、行走拉高
+  _updateSampledEngine(dt, st, on, e) {
+    const moving = on && !!st.moving;
+    const working = on && (!!st.digging || !!st.attacking);
+    let target = on ? 0.26 : 0;
+    if (moving) target = 1;
+    else if (working) target = 0.72;
+    if (on && st.panel) target *= 0.3;
+    if (on && st.fuel < 0.16) target *= 0.7;
+
+    const rate = target > this._engThrottle ? 4.8 : 2.0;
+    this._engThrottle += (target - this._engThrottle) * Math.min(1, dt * rate);
+    const th = this._engThrottle;
+
+    const level = on ? (0.16 + th * 0.34) : 0.0001;
+    this._smooth(e.out.gain, level, 0.14);
+    if (e.src) this._smooth(e.src.playbackRate, 0.92 + th * 0.26, 0.12);
+    this._smooth(e.lp.frequency, 1400 + th * 5200, 0.12);
+
+    const wl = working ? 0.008 : (th > 0.7 ? 0.003 : 0.0001);
+    this._smooth(e.whineG.gain, wl, 0.2);
+    this._smooth(e.whine.frequency, 860 + th * 300 + (working ? 80 : 0), 0.3);
   },
   // ==========================================================
   // 每帧更新（由 GameManager 调用）
