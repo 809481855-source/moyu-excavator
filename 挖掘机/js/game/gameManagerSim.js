@@ -23,6 +23,16 @@ module.exports = {
   // ========================================================
   updateDayNight(dt) {
     const shelter = this.world.shelter;
+    // 昼夜切换横幅：淡入 → 停留 → 淡出，结束后自动清除
+    if (this.phaseBanner) {
+      this.phaseBanner.t += dt;
+      if (this.phaseBanner.t >= this.phaseBanner.dur) this.phaseBanner = null;
+    }
+    // 进入游戏 5 秒后提示天亮（读档在夜间时不弹，避免与「天黑了」冲突）
+    if (this._introDawnT > 0) {
+      this._introDawnT -= dt;
+      if (this._introDawnT <= 0 && !this.nightStarted && this.clock < 0.6) this.showPhaseBanner('dawn');
+    }
     this.clock += dt / this.dayLength;
     if (this.clock >= 1) {
       this.clock -= 1;
@@ -74,6 +84,7 @@ module.exports = {
       }
       this.audio.play('dawn');
       this.toast(msg, 3.2);
+      this.showPhaseBanner('dawn');
       this.saveGame();
     }
     this.renderer.setClock(this.clock);
@@ -84,99 +95,139 @@ module.exports = {
       const wt = this.world.shelter.modules.watchtower;
       if (wt && wt.built) {
         this._watchWarned = true;
-        const total = Math.min(22, 4 + this.world.shelter.day * 2);
-        this.toast('🔭 瞭望塔：地平线扬起尘土，今晚约 ' + total + ' 只丧尸', 3.2);
+        this.toast('🔭 瞭望塔：地平线扬起尘土，今夜尸潮将分批压上，第一批约 40 只', 3.2);
       }
     }
     // 天黑 → 尸潮
     if (!this.nightStarted && this.clock >= 0.66 && this.clock < 0.97) {
       this.nightStarted = true;
       this.startWave();
+      this.showPhaseBanner('night');
     }
-    // 天亮 → 收工（白天丧尸不出动，残留的野外丧尸一并退散）
+    // 天亮 → 收工：丧尸怕光，交给 endWave 标记为四散逃跑，不能立即清空
     if (this.nightStarted && this.clock >= 0.97) {
       if (this.wave.active) this.endWave(true);
-      else if (this.world.zombies.length) this.world.zombies.length = 0;
     }
     this.updateWave(dt);
     // 供 NPC 判断是否该回营地躲避
     if (this.world) this.world.hordeActive = this.wave.active;
   },
+  // 昼夜切换提示横幅（天亮 / 天黑）
+  showPhaseBanner(kind) {
+    const night = kind === 'night';
+    this.phaseBanner = {
+      kind: night ? 'night' : 'dawn',
+      t: 0,
+      dur: night ? 3.4 : 2.8,
+      title: night ? '天黑了' : '天亮了',
+      sub: night ? '丧尸潮来袭，保护营地！' : '快去收集资源吧！'
+    };
+  },
+  // 距天亮剩余秒数（仅在夜间有效）
+  nightRemainSeconds() {
+    if (!this.nightStarted || this.clock == null || !this.dayLength) return 0;
+    if (this.clock >= 0.97 || this.clock < 0.66) return 0;
+    return Math.max(0, (0.97 - this.clock) * this.dayLength);
+  },
   startWave() {
     const day = this.world.shelter.day;
-    const total = Math.min(22, 4 + day * 2);
+    const mobile = !!this.phonePerf;
     const boss = day >= 3 && day % 3 === 0;
-    // 尸潮分批次压上：前两批是普通丧尸，第 3 批混入重装丧尸；第 2 天起有邪恶势力趁乱打劫
-    const batchCount = day >= 3 ? 3 : 2;
+    // 整夜无限分批：40 → 60 → 120 → 180 → 200，第 5 批起固定 200，直到天亮
     this.wave = {
-      active: true, left: total, total, killed: 0, timer: 0,
+      active: true,
+      batch: 0, batchSize: 0, left: 0, batchActive: false, batchTimer: 0, spawnTimer: 0,
+      spawned: 0, killed: 0, total: 0,
       boss, bossSpawned: false,
-      batch: 0, batchCount, batchSize: Math.ceil(total / batchCount), batchTimer: 1.2,
       raiderLeft: day >= 2 ? 1 + Math.floor((day - 2) / 2) : 0,
-      raiderTimer: 16 + Math.random() * 8,
-      alarmT: 0, alarm: 1
+      raiderTimer: 14 + Math.random() * 8,
+      alarmT: 5.5, alarm: 1, flash: 1
     };
+    // 并发硬上限：手机 120、桌面 200，配合分块投放与 LOD 控制发热
+    this.world.hordeCap = mobile ? 120 : 200;
+    this.world.hordeTotal = 0;
+    // 手机端进入尸潮时先把画质压一档，避免巨量丧尸瞬间把帧时间打爆
+    if (mobile && this.renderer && this.renderer.quality > 0.6) {
+      this.renderer.quality = 0.6;
+    }
     this.audio.play('siren');
-    this.toast(boss ? '🚨 红屏警报：尸王今夜率尸潮攻城，撑到最后！'
-      : '🚨 红屏警报：夜幕降临，尸潮分 ' + batchCount + ' 批进攻营地！', 3.6);
-    this.shake = Math.max(this.shake, boss ? 12 : 8);
+    this.toast(boss
+      ? '🚨 红屏警报：尸王今夜率尸潮分批围城，第一批 40 只！'
+      : '🚨 红屏警报：今夜尸潮分批压上，第一批 40 只，直到天亮！', 4);
+    this.shake = Math.max(this.shake, boss ? 14 : 10);
+    // 第一批立即开始投放
+    this.startNextBatch(true);
   },
   updateWave(dt) {
     const w = this.wave;
     if (!w || !w.active) return;
     const day = this.world.shelter.day;
 
+    // 起波 / 新批次的强闪光快速衰减，但保留红色底噪由 HUD 持续绘制
+    w.flash = Math.max(0, (w.flash || 0) - dt * 1.35);
     // 长期警报：整夜每隔几秒拉响一次，配合 HUD 红屏提醒营地处于围攻状态
     w.alarmT = (w.alarmT == null ? 0 : w.alarmT) - dt;
     if (w.alarmT <= 0) {
-      w.alarmT = 6.5;
+      w.alarmT = 5.5;
+      w.flash = Math.max(w.flash || 0, 0.7);
       this.audio.play('siren');
     }
 
     this.spawnRaiders(dt);
 
-    // 分批进攻：每批一次性从围栏外压上来，批与批之间有喘息窗口
-    const batchCount = w.batchCount == null ? 1 : w.batchCount;
-    if ((w.batch || 0) < batchCount && (w.left || 0) > 0) {
-      w.batchTimer = (w.batchTimer == null ? 0 : w.batchTimer) - dt;
-      if (w.batchTimer <= 0) {
-        w.batch = (w.batch || 0) + 1;
-        const per = w.batchSize || Math.ceil((w.total || 1) / batchCount);
-        const n = Math.min(w.left || 0, per);
+    // 持续分批进攻，直到天亮：批次数量不限，场上满了就等玩家清出位子再继续投放
+    if (w.batchActive && (w.left || 0) > 0) {
+      w.spawnTimer = (w.spawnTimer == null ? 0 : w.spawnTimer) - dt;
+      if (w.spawnTimer <= 0) {
+        // 分小块投放，避免 200 只同帧出生造成卡顿；手机端每块更小
+        const chunk = this.phonePerf ? 6 : 10;
+        const n = Math.min(w.left, chunk);
         let spawned = 0;
         for (let i = 0; i < n; i++) {
           if (this.spawnWaveZombie()) spawned++;
         }
-        if (spawned <= 0) {
-          // 场上敌人太多没刷出来：不消耗这批，稍后重试
-          w.batch--;
-          w.batchTimer = 4;
-          return;
-        }
-        w.left = Math.max(0, (w.left || 0) - spawned);
-        w.batchTimer = 13 + Math.random() * 5 - Math.min(4, day * 0.35);
-        if (w.batch > 1) {
-          this.toast('⚠️ 第 ' + w.batch + ' 批尸潮从围栏外压上来了！', 2.8);
-          this.shake = Math.max(this.shake, 6);
+        if (spawned > 0) {
+          w.left -= spawned;
+          w.spawned = (w.spawned || 0) + spawned;
+          w.total = (w.total || 0) + spawned;
+          if (this.world) this.world.hordeTotal = w.spawned;
+          w.spawnTimer = 0.14;
+          if (w.left <= 0) {
+            // 本批投放完毕，短暂喘息后下一批继续压上
+            w.batchActive = false;
+            w.batchTimer = Math.max(3.5, 6.5 - day * 0.15);
+          }
+        } else {
+          // 场上尸潮已到并发上限：稍后重试，直到玩家清出空间
+          w.spawnTimer = 0.5;
         }
       }
-      return;
+    } else if (!w.batchActive) {
+      w.batchTimer = (w.batchTimer == null ? 0 : w.batchTimer) - dt;
+      if (w.batchTimer <= 0) this.startNextBatch(false);
     }
-
-    // 邪恶势力还没出场 / 场上还有掠夺者：本夜不算结束
-    if ((w.raiderLeft || 0) > 0 ||
-      this.world.zombies.some(z => z.isRaider && z.isAlive)) return;
-
-    // 尸王：普通尸潮刷完后登场
-    if (w.boss && !w.bossSpawned) {
+  },
+  // 下一批尸潮：40 → 60 → 120 → 180 → 200，第 5 批起固定 200，直到天亮
+  startNextBatch(silent) {
+    const w = this.wave;
+    if (!w || !w.active) return;
+    const plan = [40, 60, 120, 180, 200];
+    w.batch = (w.batch || 0) + 1;
+    w.batchSize = plan[Math.min(w.batch - 1, plan.length - 1)];
+    w.left = w.batchSize;
+    w.batchActive = true;
+    w.spawnTimer = 0;
+    w.flash = Math.max(w.flash || 0, silent ? 0.55 : 0.85);
+    // 尸王在第 3 批随尸潮压上
+    if (w.boss && !w.bossSpawned && w.batch >= 3) {
       w.bossSpawned = true;
       this.spawnBoss();
-      return;
     }
-    // 全部清空 → 提前结束（只按本波丧尸判定，环境丧尸再多也不影响）
-    const bossAlive = this.bossRef && this.bossRef.isAlive;
-    const waveAlive = this.world.zombies.some(z => z.wave && z.isAlive);
-    if (!bossAlive && !waveAlive) this.endWave(false);
+    if (!silent) {
+      this.audio.play('siren');
+      this.toast('🚨 第 ' + w.batch + ' 批尸潮：' + w.batchSize + ' 只丧尸从四面压向营地！', 3);
+      this.shake = Math.max(this.shake, 8);
+    }
   },
   // 邪恶势力：趁夜成组摸向营地，优先抢补给
   spawnRaiders(dt) {
@@ -211,8 +262,11 @@ module.exports = {
     if (!z) return;
     z.isBoss = true;
     z.wave = true;
-    this.wave.total += 1;   // 尸王也算进本夜总数，击杀进度不会超过 100%
-    z.hp = z.maxHp = 320 + day * 90;
+    if (this.wave) {
+      this.wave.bossSpawned = true;
+      this.wave.total = (this.wave.total || 0) + 1;
+    }
+    z.hp = z.maxHp = 800 + day * 120;
     z.damage = 30 + day * 3;
     z.speed = 0.85;
     z.size = 2.1;
@@ -230,15 +284,26 @@ module.exports = {
       this.burst(boss.x, boss.y, '#B0603A', 18, 3.0, 0.7);
     };
     this.audio.play('boss_roar');
+    if (this.wave) this.wave.flash = 1;
     this.toast('☠️ 尸王出现！把它砸回沙子里', 3.4);
     this.shake = Math.max(this.shake, 14);
     this.burst(z.x, z.y, '#8A5A3A', 16, 2.4, 0.6);
   },
   spawnWaveZombie() {
-    if (this.world.zombies.length > 34 * this.world.scale) return null;
+    // 场上尸潮硬上限：达到上限后暂停投放，等玩家清出一批再继续压上。
+    // 只统计本波尸潮成员，避免夜里原有的零散丧尸占掉名额。
+    const cap = this.world.hordeCap || Math.round(34 * this.world.scale);
+    let waveAlive = 0;
+    for (let i = 0; i < this.world.zombies.length; i++) {
+      if (this.world.zombies[i].wave) waveAlive++;
+    }
+    if (waveAlive >= cap) return null;
     const day = this.world.shelter.day;
-    // 围绕营地围栏外成批出现，真正形成“进攻营地”的压迫感
-    let p = this.world.randomSpawnOutsideCamp(12, 19);
+    // 围绕营地围栏外成批出现。营地本身是 44×44 的大院，必须从围栏外一圈
+    // （约 28 格外）投放，丧尸才会从四面八方压向大门，而不是全挤在门口。
+    const outer = Math.min(44, 36 + day * 0.8);
+    // allSides = true：整圈随机，真正从四面八方向基地压上
+    let p = this.world.randomSpawnOutsideCamp(28, outer, 60, true);
     if (!p && this.world.camp && this.world.camp.gate) {
       // 岛上可落脚点太少时，退回大门外一圈，保证每批都能压上来
       const c = this.world.camp;
@@ -246,15 +311,19 @@ module.exports = {
       p = this.world.clampToPlayArea(c.gate.x + Math.cos(a) * 4, c.gate.y + Math.sin(a) * 4);
     }
     if (!p) return null;
-    const type = Math.random() < 0.2 ? CONFIG.ZOMBIE_TYPE.FAST
-      : (day >= 3 && Math.random() < 0.16 ? CONFIG.ZOMBIE_TYPE.TANK : CONFIG.ZOMBIE_TYPE.NORMAL);
+    // 尸潮构成：普通为主，快速丧尸随天数增多，第 3 天起重装丧尸混入，第 5 天起出现酸液变异体
+    const r = Math.random();
+    let type = CONFIG.ZOMBIE_TYPE.NORMAL;
+    if (r < Math.min(0.34, 0.16 + day * 0.02)) type = CONFIG.ZOMBIE_TYPE.FAST;
+    else if (day >= 3 && r < Math.min(0.52, 0.30 + day * 0.02)) type = CONFIG.ZOMBIE_TYPE.TANK;
+    else if (day >= 5 && r < Math.min(0.62, 0.46 + day * 0.015)) type = CONFIG.ZOMBIE_TYPE.ACID;
     const z = this.world.spawnZombieAt(p.x, p.y, type);
-    // 难度随天数上升：血量与伤害
+    // 难度随天数上升：血量与伤害（巨量尸潮下伤害涨幅略缓，避免瞬间爆车）
     if (z) {
       z.wave = true;   // 本夜尸潮成员：战报与"打完了"判定只认这些
-      const k = 1 + (day - 1) * 0.09;
+      const k = 1 + (day - 1) * 0.06;
       z.hp = z.maxHp = Math.round(z.maxHp * k);
-      z.damage = Math.round(z.damage * (1 + (day - 1) * 0.05));
+      z.damage = Math.round(z.damage * (1 + (day - 1) * 0.03));
     }
     return z;
   },
@@ -275,10 +344,12 @@ module.exports = {
       ' · 获得建材 ' + reward + ' 尸油 ' + (4 + shelter.day), 3);
     this.burst(shelter.x, shelter.y, '#FFD86A', 18, 2.2, 1.2);
     this.addQuestProgress('night', 1);
-    // 白天丧尸不会出动：天亮时清空所有残敌（含趁夜打劫的掠夺者）
-    if (dawn && this.world.zombies.length > 0) {
-      this.world.zombies.length = 0;
-      this.toast('☀️ 阳光照进营地，丧尸与掠夺者退回阴影', 2.4);
+    // 天亮太阳出来：丧尸怕光，不再进攻，四散逃窜（逃远后才从战场消失）
+    if (dawn) {
+      this.world.fleeAllZombies();
+      if (this.world.zombies.length > 0) {
+        this.toast('☀️ 太阳升起，丧尸怕光，正四散逃窜！', 3.2);
+      }
     }
   },
   // 防御工事自动哨塔
@@ -588,6 +659,7 @@ module.exports = {
         for (const h of ex.ramHits) {
           this.audio.play('metal');
           this.shake = Math.max(this.shake, h.destroyed ? 11 : 4.5);
+          if (h.destroyed) this.addHitStop(0.06);
           this.burst(h.x, h.y, '#C9A172', h.destroyed ? 22 : 9, h.destroyed ? 2.8 : 1.8, 0.65);
           if (h.destroyed) this.burst(h.x, h.y, '#8C7A66', 14, 1.7, 0.25);
           else if (Math.random() < 0.6) this.floatText(h.x, h.y, '撞击', '#E8C88A');
@@ -604,7 +676,7 @@ module.exports = {
           this.audio.play('missile_boom');
           this.shake = Math.max(this.shake, 16);
           this.blastFlash = Math.max(this.blastFlash, 0.85);
-          this.blastFlash = Math.max(this.blastFlash, 0.85);
+          this.addHitStop(0.085);
           this.burst(b.x, b.y, '#FFC46A', 16, 3.6, 0.45);
           this.burst(b.x, b.y, '#F2EDE2', 9, 2.2, 0.7);
           this.burst(b.x, b.y, '#8C7A66', 10, 1.6, 0.25);
@@ -634,6 +706,8 @@ module.exports = {
           this.addQuestProgress('kill', 1);
         }
         this.shake = Math.max(this.shake, Math.min(13, 4 + ex.crushKills.length * 3));
+        // 碾压顿帧：单只 40ms、成群递增，最多 90ms
+        this.addHitStop(Math.min(0.09, 0.04 + ex.crushKills.length * 0.012));
         if (ex.crushKills.length > 1) {
           this.toast('🚜 履带碾碎 ' + ex.crushKills.length + ' 只丧尸', 1.4);
         }
@@ -649,12 +723,13 @@ module.exports = {
         else this._warnTimer = 1;
       }
 
-      // 履带扬尘
+      // 履带扬尘：手机端尸潮期间降低密度，减少无谓粒子绘制与发热
       this.dustTimer -= dt;
+      const heavyHorde = this.phonePerf && this.world.zombies.length > 40;
       if (ex.moving && this.dustTimer <= 0) {
-        this.dustTimer = 0.085;
+        this.dustTimer = heavyHorde ? 0.22 : 0.085;
         const back = ex.rotation + Math.PI;
-        for (let i = 0; i < 2; i++) {
+        for (let i = 0; i < (heavyHorde ? 1 : 2); i++) {
           this.particles.push({
             x: ex.x + Math.cos(back) * 0.62 + (Math.random() - 0.5) * 0.4,
             y: ex.y + Math.sin(back) * 0.62 + (Math.random() - 0.5) * 0.4,
@@ -686,6 +761,8 @@ module.exports = {
           this.audio.play('explosion');
           this.shake = Math.max(this.shake, 10 + Math.min(12, power * 2.6));
           this.blastFlash = Math.max(this.blastFlash, Math.min(0.7, 0.25 + power * 0.12));
+          // 大件爆炸顿帧：越大停得越久，最多 110ms
+          this.addHitStop(Math.min(0.11, 0.04 + power * 0.02));
         } else {
           this.audio.play('metal_break');
           this.shake = Math.max(this.shake, 3 + Math.min(7, power * 2));
@@ -818,11 +895,14 @@ module.exports = {
     this._qAcc = 0;
     this._qFrames = 0;
     const r = this.renderer;
-    if (avg > 0.021 && r.quality > 0.4) {
+    // 手机端按 30 帧预算判断，避免“本来就在 30 帧”被误判成掉帧而一路降画质
+    const budget = this.phonePerf ? 0.045 : 0.021;
+    const recover = this.phonePerf ? 0.036 : 0.018;
+    if (avg > budget && r.quality > 0.4) {
       r.quality = Math.max(0.4, Math.round((r.quality - 0.2) * 10) / 10);
       this._qHold = 3;
       this.applyRenderScale();
-    } else if (avg < 0.018 && r.quality < 1) {
+    } else if (avg < recover && r.quality < 1) {
       this._qHold--;
       if (this._qHold <= 0) {
         r.quality = Math.min(1, Math.round((r.quality + 0.2) * 10) / 10);

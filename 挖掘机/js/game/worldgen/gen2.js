@@ -283,7 +283,9 @@ module.exports = {
     return added;
   },
   // 套用开发者模式保存的荒野摆放
-  applyDevLayout() {
+  // opts.freshProps = true 时只取建筑与摆件结构，场景杂物沿用新地图的干净生成（重开用）
+  applyDevLayout(opts) {
+    const freshProps = !!(opts && opts.freshProps);
     const data = loadWorldLayout();
     if (!data) return false;
 
@@ -336,7 +338,7 @@ module.exports = {
       }
     }
 
-    if (Array.isArray(data.props)) {
+    if (Array.isArray(data.props) && !freshProps) {
       const savedProps = data.props.map((it) => {
         if (!it || !it.kind) return null;
         return {

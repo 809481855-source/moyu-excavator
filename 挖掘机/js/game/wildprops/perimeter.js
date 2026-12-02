@@ -2,7 +2,7 @@
 // 外围防御细节（蛇腹铁丝网 / 拒马 / 隔离墩 / 木路障 / 栅栏挂件）
 // ============================================================
 const { UI } = require('../../ui/uiTheme.js');
-const { ground, rrect, tired, propVariant, viOf } = require('./shared.js');
+const { ground, rrect, tired, propVariant, viOf, isoBox } = require('./shared.js');
 
 // ============================================================
 // 外围防御细节：蛇腹铁丝网 / 拒马 / 隔离墩 / 木路障 / 栅栏挂件

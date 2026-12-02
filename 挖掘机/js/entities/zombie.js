@@ -20,21 +20,23 @@ class Zombie {
     this.slamCd = 5.5;
     this.slamRadius = 4.6;
 
+    // 血量按种类区分，整体加厚：铲斗一下（25 伤害）打不死任何丧尸。
+    // 普通≈6 下、快速≈4 下、酸液≈7 下、重装≈17 下；后续再按天数成长。
     switch (type) {
       case CONFIG.ZOMBIE_TYPE.FAST:
-        this.hp = 40; this.maxHp = 40;
+        this.hp = 120; this.maxHp = 120;
         this.speed = 2.5; this.damage = 8;
         this.color = '#7FA85E'; this.skin = '#B5CE8A'; this.size = 0.85; break;
       case CONFIG.ZOMBIE_TYPE.TANK:
-        this.hp = 150; this.maxHp = 150;
+        this.hp = 420; this.maxHp = 420;
         this.speed = 1.0; this.damage = 20;
         this.color = '#6B4F37'; this.skin = '#93A06B'; this.size = 1.35; break;
       case CONFIG.ZOMBIE_TYPE.ACID:
-        this.hp = 60; this.maxHp = 60;
+        this.hp = 170; this.maxHp = 170;
         this.speed = 1.5; this.damage = 15;
         this.color = '#7E9B3E'; this.skin = '#C4D96A'; this.size = 0.95; break;
       default:
-        this.hp = 60; this.maxHp = 60;
+        this.hp = 150; this.maxHp = 150;
         this.speed = 1.2; this.damage = 10;
         const tints = ['#6E7B6A', '#7A6E5E', '#5E6E6A', '#726456', '#67705C'];
         this.color = tints[Math.floor(Math.random() * tints.length)];
@@ -45,6 +47,32 @@ class Zombie {
   update(dt, world) {
     if (!this.isAlive) return;
     this.hitFlash = Math.max(0, this.hitFlash - dt);
+
+    // 天亮见光：不再追击营地，背向基地四散逃窜，逃远后从战场上消失（不计击杀）
+    if (this.fleeing) {
+      this._fleeT = (this._fleeT || 0) - dt;
+      if (!this._fleeDir) {
+        const c = world.camp || { x: 0, y: 0 };
+        let a = Math.atan2(this.y - c.y, this.x - c.x);
+        if (!isFinite(a)) a = Math.random() * Math.PI * 2;
+        a += (Math.random() - 0.5) * 1.3;
+        this._fleeDir = { x: Math.cos(a), y: Math.sin(a) };
+      }
+      const sp = this.speed * 2.4;
+      this.x += this._fleeDir.x * sp * dt;
+      this.y += this._fleeDir.y * sp * dt;
+      this.rotation = Math.atan2(this._fleeDir.y, this._fleeDir.x);
+      this.walkAnim += dt * 7.5;
+      this.moving = true;
+      this.attackTimer = 0;
+      this.target = null;
+      if (this._fleeT <= 0) {
+        this.isAlive = false;
+        this.escaped = true;   // 逃掉，不算击杀、不掉战利品
+      }
+      return;
+    }
+
     // 待机时不踏步：只有真实位移才推进步频
     const px0 = this._px == null ? this.x : this._px;
     const py0 = this._py == null ? this.y : this._py;
@@ -286,11 +314,43 @@ class Zombie {
     });
     if (!drawn) return false;
 
-    if (this.hp < this.maxHp) {
+    // 丧尸常显血条：近处满血也显示，远处只保留本体
+    if (this._lod === 0 || (this._lod === 1 && !this._simpleBody)) {
       r.healthBar(this.x, this.y, 1.15 * this.size, this.hp, this.maxHp, 26 * this.size);
     }
-    this.renderTag(r);
+    if (this._lod === 0) this.renderTag(r);
     return true;
+  }
+
+  // 远处丧尸极简绘制：几个基本图形代替完整的人物细节，保住“尸海”轮廓
+  renderFar(r) {
+    const ctx = r.ctx;
+    const p = r.worldToScreen(this.x, this.y, 0);
+    const z = r.camZoom * this.size;
+    const faceLeft = (Math.cos(this.rotation || 0) - Math.sin(this.rotation || 0)) < 0;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.scale(z * (faceLeft ? -1 : 1), z);
+    ctx.fillStyle = this.hitFlash > 0 ? '#FF8A7A' : this.color;
+    ctx.beginPath();
+    ctx.ellipse(0, -9, 5.2, 8.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = this.hitFlash > 0 ? '#FFC2B5' : this.skin;
+    ctx.beginPath();
+    ctx.arc(0, -18, 4.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(232,64,47,0.9)';
+    ctx.fillRect(-2.4, -19.4, 1.5, 1.5);
+    ctx.fillRect(0.9, -19.4, 1.5, 1.5);
+    // 极简模式下受伤的丧尸仍保留一条廉价血条
+    if (this.hp < this.maxHp) {
+      const ratio = Math.max(0, Math.min(1, this.hp / this.maxHp));
+      ctx.fillStyle = 'rgba(20,12,8,0.8)';
+      ctx.fillRect(-11, -27, 22, 3);
+      ctx.fillStyle = ratio > 0.55 ? '#6EC25A' : ratio > 0.28 ? '#F0B23C' : '#E15241';
+      ctx.fillRect(-11, -27, 22 * ratio, 3);
+    }
+    ctx.restore();
   }
 
   // 敌对标识：脚下红环 + 红色“丧尸”标签，和幸存者一眼区分
@@ -313,6 +373,10 @@ class Zombie {
     if (!this.isAlive) return;
     if (this.isBoss && this.slamCharge > 0) this.renderSlamTell(r);
     if (this.renderSprite(r)) return;
+    const lod = this._lod || 0;
+    // 远处尸潮成员走极简绘制，避免上百只丧尸每帧跑完整的矢量人物。
+    // 手机端大规模尸潮时（_simpleBody）整片尸群统一降级，进一步降低发热。
+    if ((lod >= 2 || this._simpleBody) && !this.isBoss) return this.renderFar(r);
     const ctx = r.ctx;
     const p = r.worldToScreen(this.x, this.y, 0);
     const z = r.camZoom * this.size;
@@ -435,8 +499,8 @@ class Zombie {
     ctx.fillRect(-2.4, -8.6 + bob, 1.4, 2.2);
     ctx.fillRect(0.6, -8.6 + bob, 1.4, 2.2);
 
-    // 夜里眼睛的红光
-    if (r.darkK > 0.3) {
+    // 夜里眼睛的红光（远处 LOD 不画额外光晕）
+    if (r.darkK > 0.3 && lod === 0) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       const eg = ctx.createRadialGradient(0, -13 + bob, 0, 0, -13 + bob, 16);
@@ -452,10 +516,10 @@ class Zombie {
 
     ctx.restore();
 
-    if (this.hp < this.maxHp) {
+    if (lod === 0 || (lod === 1 && !this._simpleBody)) {
       r.healthBar(this.x, this.y, 1.15 * this.size, this.hp, this.maxHp, 26 * this.size);
     }
-    this.renderTag(r);
+    if (lod === 0) this.renderTag(r);
   }
 
   drawLimb(ctx, x, y, w, h, off) {

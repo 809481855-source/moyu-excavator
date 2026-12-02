@@ -47,18 +47,44 @@ class GameHUD {
     const shelter = this.world.shelter;
 
     ctx.save();
+    // 世界层绘制可能留下 lighter / 低透明度的上下文状态，HUD 一律恢复默认，
+    // 否则红屏警报会被叠加模式吃掉，看起来“警报没有出现”
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
 
-    // 尸潮红屏警报：整夜持续，随警报节奏明暗，营地耐久越低越刺眼
+    // 尸潮红屏警报：整夜持续，随警报节奏明暗，营地耐久越低越刺眼。
+    // wave.flash 负责起波 / 新批次 / 警报拉响时的强闪光，保证一定会被看到。
     if (this.wave && this.wave.active) {
-      const pulse = 0.5 + 0.5 * Math.sin((this.gameTime || 0) * 5.2);
-      const low = shelter.hp / shelter.maxHp;
-      const a = 0.09 + pulse * 0.10 + (low < 0.4 ? (0.4 - low) * 0.4 : 0);
-      const alarm = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.18,
-        W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
+      const pulse = 0.5 + 0.5 * Math.sin((this.gameTime || 0) * 6.4);
+      const flash = Math.max(0, Math.min(1, this.wave.flash || 0));
+      const low = Math.max(0, Math.min(1, shelter.hp / shelter.maxHp));
+      const edgeA = 0.20 + pulse * 0.13 + (low < 0.45 ? (0.45 - low) * 0.5 : 0) + flash * 0.16;
+      const alarm = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.14,
+        W * 0.5, H * 0.5, Math.max(W, H) * 0.74);
       alarm.addColorStop(0, 'rgba(150,12,8,0)');
-      alarm.addColorStop(1, 'rgba(198,22,12,' + Math.min(0.55, a).toFixed(3) + ')');
+      alarm.addColorStop(0.55, 'rgba(196,20,10,' + Math.min(0.4, edgeA * 0.55).toFixed(3) + ')');
+      alarm.addColorStop(1, 'rgba(214,26,12,' + Math.min(0.72, edgeA).toFixed(3) + ')');
       ctx.fillStyle = alarm;
       ctx.fillRect(0, 0, W, H);
+
+      // 起波 / 警报拉响瞬间：整屏红光短促压上，手机上也能一眼看到
+      if (flash > 0.01) {
+        ctx.fillStyle = 'rgba(206,26,14,' + (0.30 * flash).toFixed(3) + ')';
+        ctx.fillRect(0, 0, W, H);
+      }
+      // 上下红色警示条 + 四角闪动，强化“营地被围攻”的压迫感
+      const barH = Math.max(6, Math.round(H * 0.012));
+      const barA = Math.min(0.9, 0.34 + pulse * 0.26 + flash * 0.35);
+      ctx.fillStyle = 'rgba(222,34,18,' + barA.toFixed(3) + ')';
+      ctx.fillRect(0, 0, W, barH);
+      ctx.fillRect(0, H - barH, W, barH);
+      const cornerW = Math.max(26, W * 0.07);
+      const cornerA = Math.min(0.85, 0.22 + pulse * 0.2 + flash * 0.3);
+      ctx.fillStyle = 'rgba(232,42,22,' + cornerA.toFixed(3) + ')';
+      ctx.fillRect(0, 0, cornerW, barH * 2.2);
+      ctx.fillRect(W - cornerW, 0, cornerW, barH * 2.2);
+      ctx.fillRect(0, H - barH * 2.2, cornerW, barH * 2.2);
+      ctx.fillRect(W - cornerW, H - barH * 2.2, cornerW, barH * 2.2);
     }
 
     // 受伤红屏
@@ -118,11 +144,12 @@ class GameHUD {
       ctx.fillText(weatherIcon, padX + 13, topY + 26);
       ctx.font = UI.font(15, true);
       ctx.fillText('第' + shelter.day + '天', padX + 45, topY + 21);
-      ctx.font = UI.font(11);
+      ctx.font = UI.font(12);
       ctx.fillStyle = this.nightStarted ? '#9BB6E8' : '#CBB48C';
       ctx.fillText(timeStr + (this.nightStarted ? ' 夜' : ' 昼'), padX + 45, topY + 40);
       ctx.textAlign = 'right';
       ctx.fillStyle = '#E4CCA0';
+      ctx.font = UI.font(12);
       ctx.fillText(this.weatherName(), padX + 162, topY + 40);
       ctx.textAlign = 'left';
     }
@@ -142,12 +169,12 @@ class GameHUD {
       const val = shelter.inventory[it.k] || 0;
       this.chip(rx, resY, rw - 8, resH, 'rgba(247,238,218,0.94)', 'rgba(90,64,38,0.55)', 1.6, 12);
       ctx.textAlign = 'left';
-      ctx.font = UI.font(phone ? 20 : 16, false, 'sans-serif');
+      ctx.font = UI.font(phone ? 20 : 17, false, 'sans-serif');
       ctx.fillStyle = '#3A2A1C';
       ctx.fillText(it.icon, rx + 8, resY + resH / 2);
       const valX = rx + (phone ? 40 : 32);
       ctx.fillStyle = '#4A3620';
-      UI.fit(ctx, String(val), rw - 8 - (phone ? 48 : 38), phone ? 20 : 14, true);
+      UI.fit(ctx, String(val), rw - 8 - (phone ? 48 : 38), phone ? 20 : 15, true);
       ctx.fillText(String(val), valX, resY + resH / 2);
       rx += rw;
     }
@@ -264,9 +291,97 @@ class GameHUD {
     // ---------- 提示 ----------
     this.drawContextTip();
 
+    // ---------- 夜间倒计时 ----------
+    this.drawNightCountdown();
+
     // ---------- 消息 ----------
     this.drawMessages();
 
+    // ---------- 昼夜切换横幅（黑色遮罩 + 大字，盖在所有 HUD 之上） ----------
+    this.drawPhaseBanner();
+
+    ctx.restore();
+  }
+
+  // ---------- 天黑倒计时：黑红长条，越接近天亮越急促 ----------
+  drawNightCountdown() {
+    if (!this.nightStarted || !this.nightRemainSeconds) return;
+    const remain = this.nightRemainSeconds();
+    if (!(remain > 0)) return;
+    const r = this.renderer, ctx = this.ctx, L = this.layout;
+    const W = L.W;
+    const phone = !!L.phone;
+    const sec = Math.ceil(remain);
+    const mm = Math.floor(sec / 60), ss = sec % 60;
+    const txt = '🌙 天黑倒计时 ' + mm + ':' + (ss < 10 ? '0' : '') + ss;
+    const pulse = 0.5 + 0.5 * Math.sin((this.gameTime || 0) * 5.2);
+    const h = phone ? 38 : 28;
+    const w = phone ? 226 : 188;
+    const x = W / 2 - w / 2;
+    // 桌面放顶部资源条下方，手机放到载重条上方，都不压左右两列 HUD
+    const y = phone ? (L.loadBar.y - h - 10) : (L.dateChip.y + L.dateChip.h + 6);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    r.roundRect(x, y, w, h, h / 2, 'rgba(18,4,3,0.88)',
+      'rgba(226,54,32,' + (0.55 + pulse * 0.35).toFixed(3) + ')', 1.8);
+    // 剩余时长进度芯：整夜长度按 0.66 → 0.97 计算
+    const total = Math.max(1, 0.31 * (this.dayLength || 1));
+    const ratio = Math.max(0, Math.min(1, remain / total));
+    r.roundRect(x + 5, y + h - (phone ? 7 : 5), (w - 10) * ratio, phone ? 4 : 3, 2,
+      'rgba(232,62,36,' + (0.55 + pulse * 0.3).toFixed(3) + ')');
+    ctx.font = UI.font(phone ? 17 : 12, true);
+    ctx.fillStyle = '#FF6A4E';
+    ctx.fillText(txt, W / 2, y + h / 2 - (phone ? 2 : 1));
+    ctx.restore();
+  }
+
+  // ---------- 昼夜切换横幅 ----------
+  drawPhaseBanner() {
+    const b = this.phaseBanner;
+    if (!b) return;
+    const ctx = this.ctx, L = this.layout;
+    const W = L.W, H = L.H, phone = !!L.phone;
+    const t = b.t, dur = b.dur;
+    const fadeIn = Math.min(1, t / 0.35);
+    const fadeOut = Math.min(1, Math.max(0, (dur - t) / 0.75));
+    const a = Math.max(0, Math.min(fadeIn, fadeOut));
+    if (a <= 0.001) return;
+    const night = b.kind === 'night';
+    ctx.save();
+    ctx.globalAlpha = 1;
+    // 黑色遮罩：90% 不透明度
+    ctx.fillStyle = 'rgba(0,0,0,' + (0.9 * a).toFixed(3) + ')';
+    ctx.fillRect(0, 0, W, H);
+    // 天黑时边缘再压一层血色，强化危险感
+    if (night) {
+      const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.18,
+        W / 2, H / 2, Math.max(W, H) * 0.7);
+      vg.addColorStop(0, 'rgba(120,10,6,0)');
+      vg.addColorStop(1, 'rgba(150,14,8,' + (0.42 * a).toFixed(3) + ')');
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, W, H);
+    }
+    // 大字：先轻微放大再回落，像钟声砸下来（字号为原来的两倍）
+    const pop = 1 + 0.16 * Math.max(0, 1 - t / 0.5);
+    let titleSize = (phone ? 144 : 104) * pop;
+    const cx = W / 2, cy = H * 0.46;
+    ctx.globalAlpha = a;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = UI.font(titleSize, true, '"PingFang SC", "Microsoft YaHei", sans-serif');
+    // 超宽时按 88% 屏宽等比收缩，保证大字不出屏
+    const tw = ctx.measureText(b.title).width;
+    if (tw > W * 0.88) {
+      titleSize *= (W * 0.88) / tw;
+      ctx.font = UI.font(titleSize, true, '"PingFang SC", "Microsoft YaHei", sans-serif');
+    }
+    ctx.fillStyle = night ? '#E8381F' : '#FFF1C9';
+    ctx.fillText(b.title, cx, cy);
+    // 副标题一行小字
+    ctx.font = UI.font(phone ? 26 : 20, true, '"PingFang SC", "Microsoft YaHei", sans-serif');
+    ctx.fillStyle = night ? '#F3B3A2' : '#EFDCB8';
+    ctx.fillText(b.sub, cx, cy + titleSize * 0.58);
     ctx.restore();
   }
 
@@ -647,12 +762,15 @@ class GameHUD {
     const ctx = this.ctx;
     const phone = !!this.layout.phone;
     const center = this.layout.center || { x: this.layout.W / 2, w: 320, y: 112 };
-    // 战报按本波击杀进度显示（环境丧尸不计入）
+    // 整夜无限分批：显示当前批次、本批剩余与累计击杀
     const killed = this.wave.killed || 0;
-    const total = this.wave.total || (killed + this.wave.left);
-    const text = phone
-      ? ('🚨 尸潮警报 · 击杀 ' + killed + '/' + total)
-      : ('🚨 尸潮警报 · 击杀 ' + killed + ' / ' + total);
+    const batch = this.wave.batch || 0;
+    const left = Math.max(0, this.wave.left || 0);
+    const text = batch <= 0
+      ? '🚨 尸潮集结中 · 准备迎敌'
+      : (left > 0
+        ? ('🚨 第 ' + batch + ' 批尸潮 · 本批剩余 ' + left + ' · 击杀 ' + killed)
+        : ('🚨 第 ' + batch + ' 批已压上 · 击杀 ' + killed + ' · 下一批逼近'));
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';

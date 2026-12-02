@@ -54,6 +54,23 @@ function scaleUV(u, v) {
   return { u: nx + ny, v: nx - ny };
 }
 
+// ---------- 外环内收 ----------
+// 营地 120 单位以内（环城路与旧城区一带）保持原样，远端荒野按 0.62 向心压缩。
+// 区划中心、区划建筑、公路端点走同一套映射，所以共享路口仍然严丝合缝；
+// 只有外环支路那种“合成起点”会落到路外，由后面的吸附环节贴回主路网。
+const INNER_KEEP_R = 120;
+const OUTER_PULL = 0.8;
+function pullUV(u, v) {
+  const p = worldFromUV(u, v);
+  const dx = p.x - ISLAND_CX, dy = p.y - ISLAND_CY;
+  const r = Math.hypot(dx, dy);
+  if (r <= INNER_KEEP_R) return { u, v };
+  const nr = INNER_KEEP_R + (r - INNER_KEEP_R) * OUTER_PULL;
+  const k = nr / r;
+  const nx = ISLAND_CX + dx * k, ny = ISLAND_CY + dy * k;
+  return { u: nx + ny, v: nx - ny };
+}
+
 // 椭圆归一化半径：0 = 中心，1 = 边缘
 function ellipseK(rg, u, v) {
   const du = (u - rg.u) / rg.ru;
@@ -270,15 +287,12 @@ const LAYOUT_CENTERS = {
 for (const rg of REGIONS) {
   const L = LAYOUT_CENTERS[rg.id];
   if (!L) continue;
-  // 海岛放大：分区中心外扩，建筑随中心整体平移，分区内部尺寸保持不变
-  const p = scaleUV(L.x + L.y, L.x - L.y);
-  const du = p.u - rg.u, dv = p.v - rg.v;
+  // 海岛放大 + 向心内收；建筑先记下原中心，等区划间距修正完再统一平移
+  const p0 = scaleUV(L.x + L.y, L.x - L.y);
+  const p = pullUV(p0.u, p0.v);
+  rg._home = { u: rg.u, v: rg.v };
   rg.u = p.u;
   rg.v = p.v;
-  for (const b of (rg.buildings || [])) {
-    b.u += du;
-    b.v += dv;
-  }
 }
 
 // ============================================================
@@ -469,6 +483,44 @@ const OUTER_REGIONS = [
   }
 ];
 for (const rg of OUTER_REGIONS) REGIONS.push(rg);
+// 外环区划同样向心内收：中心挪动，建筑以相对偏移跟随，区划内部排布不变
+for (const rg of OUTER_REGIONS) {
+  const p = pullUV(rg.u, rg.v);
+  rg.u = p.u;
+  rg.v = p.v;
+}
+
+// 内收后相邻区划会挤到一起（例如盐田压到枯木森林边上）：
+// 做几轮轻量排斥，把间距拉回安全值；只挪中心，区划半径与内部排布不变。
+for (let iter = 0; iter < 12; iter++) {
+  let moved = false;
+  for (let i = 0; i < REGIONS.length; i++) {
+    for (let j = i + 1; j < REGIONS.length; j++) {
+      const a = REGIONS[i], b = REGIONS[j];
+      const du = b.u - a.u, dv = b.v - a.v;
+      const d = Math.hypot(du, dv) || 0.01;
+      const need = (Math.max(a.ru, a.rv) + Math.max(b.ru, b.rv)) * 1.18;
+      if (d >= need) continue;
+      const push = (need - d) * 0.5;
+      const ux = du / d, uy = dv / d;
+      a.u -= ux * push; a.v -= uy * push;
+      b.u += ux * push; b.v += uy * push;
+      moved = true;
+    }
+  }
+  if (!moved) break;
+}
+
+// 区划中心定稿后，内环建筑按中心位移整体平移（保持街区肌理）
+for (const rg of REGIONS) {
+  if (!rg._home) continue;
+  const du = rg.u - rg._home.u, dv = rg.v - rg._home.v;
+  for (const b of (rg.buildings || [])) {
+    b.u += du;
+    b.v += dv;
+  }
+  delete rg._home;
+}
 
 // 按优先级排序，供 regionAtUV 使用
 const REGIONS_BY_PRIO = REGIONS.slice().sort((a, b) => a.prio - b.prio);
@@ -519,24 +571,33 @@ const ROADS = [
 // 其余节点按海岛中心等比放大，保证路网依旧首尾相接、没有断头路。
 for (const rd of ROADS) {
   if (rd.id === 'main') {
-    const e = scaleUV(rd.u2, rd.v2);
+    const e0 = scaleUV(rd.u2, rd.v2);
+    const e = pullUV(e0.u, e0.v);
     rd.u2 = e.u; rd.v2 = e.v;
-    if (rd.crossings) rd.crossings = rd.crossings.map((cu) => scaleUV(cu, rd.v1).u);
+    if (rd.crossings) {
+      rd.crossings = rd.crossings.map((cu) => {
+        const c0 = scaleUV(cu, rd.v1);
+        return pullUV(c0.u, c0.v).u;
+      });
+    }
   } else {
-    const a = scaleUV(rd.u1, rd.v1), b = scaleUV(rd.u2, rd.v2);
+    const a0 = scaleUV(rd.u1, rd.v1), b0 = scaleUV(rd.u2, rd.v2);
+    const a = pullUV(a0.u, a0.v), b = pullUV(b0.u, b0.v);
     rd.u1 = a.u; rd.v1 = a.v; rd.u2 = b.u; rd.v2 = b.v;
   }
 }
 
-// 外环支路：从内环环岛路（约 65% 半径）放射到六处外环区划。
-// 只做视觉与导航用途，不做断头判定；终点直接落在区划中心广场。
+// 外环支路：从环城路（内环八边形，半径 84）直接放射到六处外环区划。
+// 起点取在环城路半径上，再由后面的吸附环节贴到环城路上；
+// 走直线放射而不是绕外圈环路，避免西/北方向的区划车程被拉长一倍。
+const RING_R = 84;
 for (let i = 0; i < OUTER_REGIONS.length; i++) {
   const rg = OUTER_REGIONS[i];
   const p = worldFromUV(rg.u, rg.v);
   const dx = p.x - ISLAND_CX, dy = p.y - ISLAND_CY;
   const d = Math.hypot(dx, dy) || 1;
-  const ax = ISLAND_CX + dx / d * 132;
-  const ay = ISLAND_CY + dy / d * 132;
+  const ax = ISLAND_CX + dx / d * RING_R;
+  const ay = ISLAND_CY + dy / d * RING_R;
   const a = uvOf(ax, ay);
   ROADS.push({
     id: 'outerSpoke' + (i + 1),
@@ -544,6 +605,27 @@ for (let i = 0; i < OUTER_REGIONS.length; i++) {
     kind: 'dirt',
     u1: a.u, v1: a.v, u2: rg.u, v2: rg.v, w: 4.2
   });
+}
+// 把外环支路起点吸附到最近的非支路公路（只改起点，终点仍是区划中心）
+for (const rd of ROADS) {
+  if (rd.id.indexOf('outerSpoke') !== 0) continue;
+  const s = worldFromUV(rd.u1, rd.v1);
+  let best = { d: Infinity, x: s.x, y: s.y };
+  for (const o of ROADS) {
+    if (o === rd || o.id.indexOf('outerSpoke') === 0) continue;
+    const a = worldFromUV(o.u1, o.v1), b = worldFromUV(o.u2, o.v2);
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const l2 = dx * dx + dy * dy || 1;
+    let t = ((s.x - a.x) * dx + (s.y - a.y) * dy) / l2;
+    t = Math.max(0, Math.min(1, t));
+    const x = a.x + dx * t, y = a.y + dy * t;
+    const dd = Math.hypot(s.x - x, s.y - y);
+    if (dd < best.d) best = { d: dd, x, y };
+  }
+  if (best.d > 0.35) {
+    const q = uvOf(best.x, best.y);
+    rd.u1 = q.u; rd.v1 = q.v;
+  }
 }
 
 // ---------- 查询 ----------

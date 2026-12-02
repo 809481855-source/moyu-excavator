@@ -335,6 +335,9 @@ module.exports = {
     if (!this.bloodStains) this.bloodStains = [];
     const p = Math.max(0.6, Math.min(2.2, power == null ? 1 : power));
     const base = dir == null ? Math.random() * Math.PI * 2 : dir;
+    // 手机端降低地面血迹上限；巨量尸潮时不再无限铺贴花
+    const max = this.bloodMax || BLOOD_MAX;
+    if (this.bloodStains.length >= max) return;
     const count = 3 + Math.floor(Math.random() * 3);
     for (let i = 0; i < count; i++) {
       const a = base + (Math.random() - 0.5) * 2.2;
@@ -349,8 +352,8 @@ module.exports = {
         max: BLOOD_LIFE
       });
     }
-    if (this.bloodStains.length > BLOOD_MAX) {
-      this.bloodStains.splice(0, this.bloodStains.length - BLOOD_MAX);
+    if (this.bloodStains.length > max) {
+      this.bloodStains.splice(0, this.bloodStains.length - max);
     }
   },
   // 血迹老化：3 分钟后自动消失

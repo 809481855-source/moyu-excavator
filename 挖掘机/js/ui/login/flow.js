@@ -374,6 +374,9 @@ module.exports = {
     this.screen = 'game';
     this.login.mode = 'login';
     this.login.focus = null;
+    // 真正进入游戏后 5 秒再弹「天亮了」，避免登录界面耗时把提示吃掉
+    this.phaseBanner = null;
+    this._introDawnT = 5;
     this.audio.unlock();
     this.audio.play('ui_open');
     this.toast('🎮 进入末日沙漠 · 第 ' + this.world.shelter.day + ' 天', 2.6);

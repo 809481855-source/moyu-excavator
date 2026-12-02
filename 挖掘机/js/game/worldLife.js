@@ -24,33 +24,55 @@ class WorldLife {
     
     // 更新所有丧尸
     // 距离 LOD：离玩家与营地都很远的丧尸每 4 帧才跑一次 AI，
-    // 把每帧的寻敌 / 避让 / 栅栏绕行开销压到约 1/4（营地攻防始终实时）
-    const lodTick = (this._lodTick = ((this._lodTick || 0) + 1) & 3);
-    const lodEx = this.excavator, lodCamp = this.camp;
-    for (const z of this.zombies) {
-      if (lodTick && !z.isBoss && lodEx) {
-        const ex2 = (z.x - lodEx.x) * (z.x - lodEx.x) + (z.y - lodEx.y) * (z.y - lodEx.y);
-        if (ex2 > 1600) {
-          const camp2 = lodCamp ? (z.x - lodCamp.x) * (z.x - lodCamp.x) + (z.y - lodCamp.y) * (z.y - lodCamp.y) : 1e9;
-          if (camp2 > 1600) continue;   // 40 格外且不在营地：跳过本帧
+    // 把每帧的寻敌 / 避让 / 栅栏绕行开销压到约 1/4（营地攻防始终实时）。
+    // 巨量尸潮时手机端再把整组 AI 降到 30Hz：移动速度不变，但寻敌/避让计算减半。
+    const zCount = this.zombies.length;
+    const aiStep = this.mobile && zCount > 40 ? (1 / 30) : 0;
+    let runAI = true, aiDt = dt;
+    if (aiStep) {
+      this._zAiAcc = (this._zAiAcc || 0) + dt;
+      if (this._zAiAcc < aiStep) runAI = false;
+      else { aiDt = Math.min(0.08, this._zAiAcc); this._zAiAcc = 0; }
+    }
+    if (runAI) {
+      // 空间网格：避让查询从 O(n²) 线性扫描降为邻格查询
+      this.rebuildZombieGrid();
+      const lodTick = (this._lodTick = ((this._lodTick || 0) + 1) & 3);
+      const lodEx = this.excavator, lodCamp = this.camp;
+      for (const z of this.zombies) {
+        if (lodTick && !z.isBoss && !z.fleeing && lodEx) {
+          const ex2 = (z.x - lodEx.x) * (z.x - lodEx.x) + (z.y - lodEx.y) * (z.y - lodEx.y);
+          if (ex2 > 1600) {
+            const camp2 = lodCamp ? (z.x - lodCamp.x) * (z.x - lodCamp.x) + (z.y - lodCamp.y) * (z.y - lodCamp.y) : 1e9;
+            if (camp2 > 1600) continue;   // 40 格外且不在营地：跳过本帧
+          }
+        }
+        z.update(aiDt, this);
+      }
+    }
+    // 移除死亡的丧尸（保留尸体掉落）：单次遍历完成回调/掉落/压缩，减少 GC
+    {
+      let dead = null;
+      let w = 0;
+      for (let i = 0; i < this.zombies.length; i++) {
+        const z = this.zombies[i];
+        if (z.isAlive) { this.zombies[w++] = z; continue; }
+        if (z.escaped) continue;   // 天亮逃走的丧尸：不计击杀、不掉落
+        if (!dead) dead = [];
+        dead.push(z);
+      }
+      if (w !== this.zombies.length) this.zombies.length = w;
+      if (dead) {
+        // 战报回调：任何来源的击杀（挖斗 / 履带 / 哨塔 / 居民）都能被上层统计
+        if (this.onZombieKilled) {
+          for (const z of dead) this.onZombieKilled(z);
+        }
+        for (const z of dead) {
+          const drops = z.getDrops();
+          for (const d of drops) this.addDrop(z.x, z.y, d.type, d.amount);
         }
       }
-      z.update(dt, this);
     }
-    // 移除死亡的丧尸（保留尸体掉落）
-    const deadZombies = this.zombies.filter(z => !z.isAlive);
-    // 战报回调：任何来源的击杀（挖斗 / 履带 / 哨塔 / 居民）都能被上层统计
-    if (this.onZombieKilled) {
-      for (const z of deadZombies) this.onZombieKilled(z);
-    }
-    for (const z of deadZombies) {
-      // 生成掉落物
-      const drops = z.getDrops();
-      for (const d of drops) {
-        this.addDrop(z.x, z.y, d.type, d.amount);
-      }
-    }
-    this.zombies = this.zombies.filter(z => z.isAlive);
 
     // 营地周边是否有丧尸（幸存者据此决定白天要不要出门）
     this.campThreat = false;
@@ -96,9 +118,9 @@ class WorldLife {
     // 资源节点：挖掘机靠近自动采集，采完后原地再生
     this.updateResourceNodes(dt);
     
-    // 刷新丧尸：白天不出动，只有入夜后野外才会重新聚起尸群
-    const nightNow = this.clock == null ? true : (this.clock >= 0.6 || this.clock < 0.04);
-    if (nightNow) {
+    // 刷新丧尸：白天不出动；尸潮期间暂停野外零散刷怪，避免数量失控（尸潮本身已足够多）
+    const nightNow = this.clock == null ? true : (this.clock >= 0.6 && this.clock < 0.97);
+    if (nightNow && !this.hordeActive) {
       const spawnRate = this.weather === CONFIG.WEATHER.THUNDERSTORM || this.weather === CONFIG.WEATHER.ACID_RAIN ? 2 : 1;
       this.zombieSpawnTimer -= dt * spawnRate;
       if (this.zombieSpawnTimer <= 0) {
@@ -335,14 +357,14 @@ class WorldLife {
   }
 
   // 营地外随机刷怪点：以营地为圆心取一环，绝不落在营地围栏内
-  randomSpawnOutsideCamp(minR, maxR, tries = 40) {
+  randomSpawnOutsideCamp(minR, maxR, tries = 40, allSides = false) {
     const c = this.camp || { x: 0, y: 0 };
     const half = this.width / 2 - 4;
     for (let i = 0; i < tries; i++) {
       const a = Math.random() * Math.PI * 2;
       const d = minR + Math.random() * Math.max(0.1, maxR - minR);
       const p = this.clampToPlayArea(c.x + Math.cos(a) * d, c.y + Math.sin(a) * d);
-      if (p.x + p.y < 2) continue;              // 别贴到营地背后的山脚
+      if (!allSides && p.x + p.y < 2) continue;  // 普通刷怪避开营地背后的山脚
       if (Math.abs(p.x) > half || Math.abs(p.y) > half) continue;
       if (this.inCamp(p.x, p.y, -3)) continue; // 围栏外留出安全间距（负值 = 向外扩张）
       return p;
@@ -644,12 +666,50 @@ class WorldLife {
     });
   }
 
+  // 丧尸空间网格：每轮 AI 前重建一次，避让/范围查询只扫邻格。
+  // 巨量尸潮下把 O(n²) 的逐对距离计算降为接近 O(n)。
+  rebuildZombieGrid() {
+    const CELL = 2.4;
+    let grid = this._zGrid;
+    if (!grid) grid = this._zGrid = new Map();
+    else grid.clear();
+    for (let i = 0; i < this.zombies.length; i++) {
+      const z = this.zombies[i];
+      if (!z.isAlive) continue;
+      // 世界坐标约 ±300，加偏移后压成一个数字 key，避免字符串 key 的分配开销
+      const key = (Math.floor(z.x / CELL) + 512) * 4096 + (Math.floor(z.y / CELL) + 512);
+      const arr = grid.get(key);
+      if (arr) arr.push(z);
+      else grid.set(key, [z]);
+    }
+    this._zGridCell = CELL;
+  }
+
   getZombiesInRange(wx, wy, range) {
-    return this.zombies.filter(z => {
-      const dx = wx - z.x;
-      const dy = wy - z.y;
-      return Math.sqrt(dx * dx + dy * dy) < range;
-    });
+    const grid = this._zGrid, cell = this._zGridCell;
+    if (!grid || !cell || !grid.size) {
+      return this.zombies.filter(z => {
+        const dx = wx - z.x;
+        const dy = wy - z.y;
+        return Math.sqrt(dx * dx + dy * dy) < range;
+      });
+    }
+    const out = [];
+    const r2 = range * range;
+    const x0 = Math.floor((wx - range) / cell), x1 = Math.floor((wx + range) / cell);
+    const y0 = Math.floor((wy - range) / cell), y1 = Math.floor((wy + range) / cell);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const arr = grid.get((cx + 512) * 4096 + (cy + 512));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const z = arr[i];
+          const dx = wx - z.x, dy = wy - z.y;
+          if (dx * dx + dy * dy < r2) out.push(z);
+        }
+      }
+    }
+    return out;
   }
 
   getZombiesInCone(cx, cy, range, direction, halfAngle) {
@@ -666,25 +726,35 @@ class WorldLife {
     });
   }
 
-  findNearestTarget(wx, wy) {
-    const targets = [];
-    if (this.excavator) targets.push(this.excavator);
-    for (const npc of this.npcs) {
-      if (npc.isAlive) targets.push(npc);
+  // 天亮：阳光出来，所有丧尸与掠夺者放弃进攻，背向基地四散逃窜
+  fleeAllZombies() {
+    for (let i = 0; i < this.zombies.length; i++) {
+      const z = this.zombies[i];
+      if (!z.isAlive || z.escaped) continue;
+      z.fleeing = true;
+      z.target = null;
+      z._fleeDir = null;
+      z._fleeT = 6 + Math.random() * 7;
+      z.attackTimer = 0;
     }
-    if (this.shelter) targets.push(this.shelter);
-    
+  }
+
+  findNearestTarget(wx, wy) {
+    // 直接逐个比较，不再每只丧尸每帧新建 targets 数组
     let nearest = null;
     let nearestDist = Infinity;
-    for (const t of targets) {
+    const consider = (t) => {
       const dx = wx - t.x;
       const dy = wy - t.y;
       const d = dx * dx + dy * dy;
-      if (d < nearestDist) {
-        nearestDist = d;
-        nearest = t;
-      }
+      if (d < nearestDist) { nearestDist = d; nearest = t; }
+    };
+    if (this.excavator) consider(this.excavator);
+    for (let i = 0; i < this.npcs.length; i++) {
+      const npc = this.npcs[i];
+      if (npc.isAlive) consider(npc);
     }
+    if (this.shelter) consider(this.shelter);
     return nearest;
   }
 

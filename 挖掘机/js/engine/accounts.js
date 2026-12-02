@@ -10,6 +10,8 @@
 // 营地布局 moyu_camp_layout_v3），所有账号共用同一份，不随账号切换。
 // ============================================================
 
+const { Platform } = require('./platform.js');
+
 const ACCOUNTS_KEY = 'moyu_accounts_v1';
 const LAST_KEY = 'moyu_last_account_v1';
 const LEGACY_SAVE_KEY = 'moyu_excavator_save_v1';
@@ -20,29 +22,17 @@ const NAME_MAX = 16;
 const PASS_MIN = 4;
 const PASS_MAX = 16;
 
-// ---------------- Storage 读写（抖音小游戏 / 浏览器） ----------------
+// ---------------- Storage 读写（微信 / 抖音小游戏 / 浏览器统一走适配层） ----------------
 function rawGet(key) {
-  try {
-    let s = null;
-    if (typeof tt !== 'undefined' && tt.getStorageSync) s = tt.getStorageSync(key);
-    if (!s && typeof localStorage !== 'undefined') s = localStorage.getItem(key);
-    return s || null;
-  } catch (e) { return null; }
+  return Platform.store.get(key);
 }
 
 function rawSet(key, value) {
-  try {
-    if (typeof tt !== 'undefined' && tt.setStorageSync) { tt.setStorageSync(key, value); return true; }
-    if (typeof localStorage !== 'undefined') { localStorage.setItem(key, value); return true; }
-  } catch (e) { /* 存储不可用时静默失败 */ }
-  return false;
+  return Platform.store.set(key, value);
 }
 
 function rawRemove(key) {
-  try {
-    if (typeof tt !== 'undefined' && tt.removeStorageSync) tt.removeStorageSync(key);
-    if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
-  } catch (e) { /* ignore */ }
+  Platform.store.remove(key);
 }
 
 function readRaw(key) {

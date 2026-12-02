@@ -313,9 +313,23 @@ module.exports = {
     for (const b of this.buildings) {
       if (b.isSolid && !b.isSolid()) continue;
       if (!b.sx || !b.sy) continue;
-      const rot = -(b.rotation || 0);
+      // 旋转/尺寸缓存：同一栋楼的 cos/sin 与外接半宽只算一次，
+      // 实体每帧只做两次比较就能排除掉绝大多数建筑（结果与逐栋旋转计算完全一致）
+      const rotv = b.rotation || 0;
+      let c = b._rotCache;
+      if (!c || c.rot !== rotv || c.sx !== b.sx || c.sy !== b.sy) {
+        const cr = Math.cos(rotv), sr = Math.sin(rotv);
+        c = b._rotCache = {
+          rot: rotv, sx: b.sx, sy: b.sy, cos: cr, sin: sr,
+          ex: (Math.abs(cr) * b.sx + Math.abs(sr) * b.sy) / 2,
+          ey: (Math.abs(sr) * b.sx + Math.abs(cr) * b.sy) / 2
+        };
+      }
       const dx = e.x - b.x, dy = e.y - b.y;
-      const cs = Math.cos(rot), sn = Math.sin(rot);
+      const bx = c.ex + R, by = c.ey + R;
+      if (dx > bx || dx < -bx || dy > by || dy < -by) continue;
+      const rot = -(b.rotation || 0);
+      const cs = c.cos, sn = -c.sin;
       const lx = dx * cs - dy * sn;
       const ly = dx * sn + dy * cs;
       // 局部 AABB 外扩半径，取最小穿透方向推出
@@ -326,7 +340,7 @@ module.exports = {
       if (ox < oy) px = lx >= 0 ? ox : -ox;
       else py = ly >= 0 ? oy : -oy;
       // 局部推出量转回世界坐标
-      const wc = Math.cos(b.rotation || 0), ws = Math.sin(b.rotation || 0);
+      const wc = c.cos, ws = c.sin;
       e.x += px * wc - py * ws;
       e.y += px * ws + py * wc;
     }

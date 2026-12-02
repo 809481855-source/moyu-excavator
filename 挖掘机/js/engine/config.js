@@ -47,7 +47,12 @@ const CONFIG = {
   
   // 挖掘机参数
   EXCAVATOR: {
-    SPEED: 3.5,           // 世界坐标/秒
+    SPEED: 3.5,           // 世界坐标/秒（基础速度，平时就按这个走）
+    MOVE_GAIN: 2,         // 履带推进倍率：实际每帧位移 = SPEED × 该值 × dt
+    // 赶路加速：连续开车一段时间后临时提速，停下随即回落
+    CRUISE_MULT: 1.35,    // 连续赶路时的最高倍率
+    CRUISE_RAMP: 2.5,     // 连续开多少秒拉满（期间线性加速）
+    CRUISE_DECAY: 4,      // 停车后每秒回落多少倍率
     ROTATION_SPEED: 3.0,  // 弧度/秒
     DIG_RANGE: 3,         // 挖掘距离
     ATTACK_DAMAGE: 25,    // 攻击伤害

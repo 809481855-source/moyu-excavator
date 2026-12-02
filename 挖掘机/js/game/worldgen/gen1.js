@@ -133,7 +133,8 @@ module.exports = {
     this.generateResourceNodes();
 
     // 开发者模式保存过的荒野摆放优先（建筑 / 道具 / 资源掉落）
-    this.applyDevLayout();
+    // 重开时 freshScenery = true：只套用建筑布局，场景杂物用新地图的干净生成
+    this.applyDevLayout({ freshProps: !!this.freshScenery });
 
     // 营地钢丝网内外堆的沙袋 / 杂物 / 废弃物件（纯装饰掩体）
     this.generateCampDefenses();

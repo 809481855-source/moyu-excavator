@@ -58,6 +58,7 @@ class Excavator {
     this.dirt = 0;            // 积泥量（0~1，挖土增加）
 
     this.speed = CONFIG.EXCAVATOR.SPEED;
+    this.cruise = 0;          // 连续赶路计时：久开才提速，停车回落
     this.rotationSpeed = CONFIG.EXCAVATOR.ROTATION_SPEED;
     this.attackDamage = CONFIG.EXCAVATOR.ATTACK_DAMAGE;
     this.upgrades = { bucket: 0, driveshaft: 0, armor: 0, tank: 0 };
@@ -81,6 +82,8 @@ class Excavator {
     this.missiles = [];
     this.missileCooldown = 0;
     this.missileTube = 0;
+    this.missileSalvo = 0;        // 本次连射剩余待发射数量
+    this.missileSalvoTimer = 0;   // 下一发间隔计时
     this.missileBlasts = [];  // 本帧导弹命中事件（供 GameManager 播放音效 / 震屏）
   }
 
@@ -153,6 +156,7 @@ class Excavator {
     const move = input.getMoveDirection();
     let dirX = move.dx, dirY = move.dy, moving = move.active;
     this.moveSlow = 1;
+    let advanced = 0;
     if (move.active) {
       // 摇杆 / 键盘操作立即接管，取消点击移动
       this.moveTarget = null;
@@ -184,8 +188,13 @@ class Excavator {
       const turnOnly = !move.active && Math.abs(diff) > 1.0;
       // 沙暴中履带打滑，速度略降
       const vis = world && world.visibilityFactor != null ? world.visibilityFactor : 1;
-      const spd = this.speed * Math.max(0.72, vis) * this.moveSlow;
-      const vFwd = turnOnly ? 0 : spd * dt * 2;
+      // 赶路加速：连续行驶时逐渐提速，停下就以更快的速度回落
+      const ramp = CONFIG.EXCAVATOR.CRUISE_RAMP || 2.5;
+      const cruiseK = Math.min(1, this.cruise / ramp);
+      const cruiseBoost = 1 + ((CONFIG.EXCAVATOR.CRUISE_MULT || 1.35) - 1) * cruiseK;
+      const spd = this.speed * cruiseBoost * Math.max(0.72, vis) * this.moveSlow;
+      const gain = CONFIG.EXCAVATOR.MOVE_GAIN || 2;
+      const vFwd = turnOnly ? 0 : spd * dt * gain;
       const prevX = this.x, prevY = this.y;
       if (!turnOnly) {
         this.x += Math.cos(this.rotation) * vFwd;
@@ -204,6 +213,15 @@ class Excavator {
       this.trackAnimR += right * 3;
       this.trackAnimation += forward * 3;
       this.trackEffort = dt > 0 ? Math.min(1, (Math.abs(left) + Math.abs(right)) / (dt * 12)) : 0;
+      advanced = Math.hypot(this.x - prevX, this.y - prevY);
+    }
+
+    // 连续赶路才提速：真正挪动了才累计，停下或被挡住就迅速回落
+    if (this.moving && advanced > 0.004) {
+      this.cruise = Math.min(CONFIG.EXCAVATOR.CRUISE_RAMP || 2.5,
+        this.cruise + dt);
+    } else {
+      this.cruise = Math.max(0, this.cruise - dt * (CONFIG.EXCAVATOR.CRUISE_DECAY || 4));
     }
 
     // 履带痕迹：行驶与原地转向都会在地上压出印子，可反复叠加
@@ -346,6 +364,15 @@ class Excavator {
         if (b.hp > 0 && !(world.inCamp && world.inCamp(b.x, b.y, -3.5)) && Math.hypot(b.x - m.tx, b.y - m.ty) <= 3.5 && b.takeDamage(120) && world.removeBuilding) world.removeBuilding(b);
       }
     }
+    // 连射：按固定间隔逐发补射，直到本次 4 枚打完
+    if (this.missileSalvo > 0) {
+      this.missileSalvoTimer -= dt;
+      while (this.missileSalvo > 0 && this.missileSalvoTimer <= 0) {
+        if (this.hp <= 0 || !this.fireMissile(world)) { this.missileSalvo = 0; break; }
+        this.missileSalvo -= 1;
+        this.missileSalvoTimer += 0.25;
+      }
+    }
   }
 
   // 导弹命中：火球 + 冲击波 + 闪光 + 火星 + 碎块 + 烟柱 + 地面焦痕
@@ -398,8 +425,19 @@ class Excavator {
     if (fx.length > 280) fx.splice(0, fx.length - 280);
   }
 
+  // 点击一次：启动 4 枚连射，第一枚立即发射，其余按间隔依次补射
   launchMissile(world) {
     if (!world || this.missileCooldown > 0 || this.hp <= 0) return false;
+    if (!this.fireMissile(world)) return false;
+    this.missileSalvo = 3;
+    this.missileSalvoTimer = 0.25;
+    this.missileCooldown = 2.5;
+    return true;
+  }
+
+  // 发射单枚导弹：自动锁定最近的建筑或丧尸
+  fireMissile(world) {
+    if (!world || this.hp <= 0) return false;
     const zombies = (world.zombies || []).filter(z => z.isAlive);
     const buildings = (world.buildings || []).filter(b => b.hp > 0 && typeof b.takeDamage === 'function' && !(world.inCamp && world.inCamp(b.x, b.y, -3.5)));
     const candidates = zombies.map(target => ({ target, kind: 'zombie' })).concat(buildings.map(target => ({ target, kind: 'building' })));
@@ -428,7 +466,6 @@ class Excavator {
     this.missiles.push({ tx: chosen.target.x, ty: chosen.target.y, target: chosen.target, kind: chosen.kind,
       age: 0, duration: 2, tube: this.missileTube, start, control: launch(3.52) });
     this.missileTube = (this.missileTube + 1) % 4;
-    this.missileCooldown = 2.5;
     return true;
   }
 
@@ -839,8 +876,9 @@ class Excavator {
       const halfWide = 1.0 + z.size * 0.45;
       if (Math.abs(along) > halfLen || Math.abs(side) > halfWide) continue;
 
-      // 车速越快碾得越狠：正常巡航约 400/秒，冲起来接近 550/秒
-      const speedK = Math.max(0, Math.min(1.6, this.speed / 3.5));
+      // 车速越快碾得越狠：以基础车速为 1 倍基准，改装提速才会加伤
+      const baseSpeed = CONFIG.EXCAVATOR.SPEED || 4;
+      const speedK = Math.max(0, Math.min(1.6, this.speed / baseSpeed));
       const killed = z.takeDamage((300 + speedK * 160) * dt);
       this.crushHits++;
       // 被履带直接甩飞出去，视觉上更有“碾过去”的冲击感

@@ -116,23 +116,46 @@ module.exports = {
     this.renderer.camZoom = 0.65;
     // 新建世界，避免旧世界的尸群 / 建筑 / 掉落物在重开后叠加
     this.world = new World();
+    // 重开时场景杂物（草 / 围栏 / 油桶 / 树木等）按新地图重新生成，不复用旧快照里的受损状态
+    this.world.freshScenery = true;
     this._lastWxTarget = null;
     this.init();
     // 重开后沿用玩家选好的车型
     if (keptModel && this.world.excavator) this.world.excavator.setModel(keptModel);
     // 兜底：把 Storage 里的荒野摆放与营地布局再套用一次
-    const keptDev = this.world.applyDevLayout();
+    // freshProps：只保留布局中的建筑/结构，场景杂物用新地图的干净生成（被摧毁的草、围栏、油桶、树全部复原）
+    const keptDev = this.world.applyDevLayout({ freshProps: true });
     const keptCamp = this.world.applySavedCampLayout();
     // 营地建筑等级、营地外的掉落放回去
     this.restoreShelterModules(keptModules);
     this.restoreResourceDrops(keptDrops);
+    // 营地外的地图建筑一律重置：耐久恢复满、重新变为未搜刮，重开后地图是完好的
+    const resetN = this.resetOutsideBuildings();
     // 布局套用后旋转/建造状态可能变化，重新预烘焙
     this.world.preloadCampSprites(this.renderer);
     this.saveGame();
     this.audio.play('restart');
     const keptLayout = keptDev || keptCamp;
-    this.toast('🔄 已重新开局 · 第 1 天（建筑等级与掉落已保留' +
+    this.toast('🔄 已重新开局 · 第 1 天（营地外建筑与场景杂物已重置' +
+      (resetN > 0 ? ' ' + resetN + ' 处建筑' : '') +
       (keptLayout ? '，布局已保留' : '') + '）', 2.6);
+  },
+  // 营地以外的建筑恢复完好：耐久回满、清除搜刮标记（营地内建筑不参与）
+  resetOutsideBuildings() {
+    const w = this.world;
+    if (!w || !Array.isArray(w.buildings)) return 0;
+    let n = 0;
+    for (const b of w.buildings) {
+      if (!b || !isFinite(b.x) || !isFinite(b.y)) continue;
+      if (w.inCamp && w.inCamp(b.x, b.y, -3.5)) continue;
+      const full = b.maxHp || b.hp || 0;
+      let changed = false;
+      if (full > 0 && b.hp !== full) { b.hp = full; changed = true; }
+      if (b.searched) { b.searched = false; changed = true; }
+      if (b.reservedBy) { b.reservedBy = null; changed = true; }
+      if (changed) n++;
+    }
+    return n;
   },
   // 营地各建筑的建造状态与等级（重开时保留）
   snapshotShelterModules() {

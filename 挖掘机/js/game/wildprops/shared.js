@@ -41,4 +41,18 @@ function viOf(p) {
   return p.vi == null ? propVariant(p) : p.vi;
 }
 
-module.exports = { ground, rrect, tired, propVariant, viOf };
+// 扁平等距箱体：顶面 + 两个受光侧面，纯色多边形，不用渐变（堆垛数量多，省开销）
+function isoBox(r, x, y, z0, a, hx, hy, h, cTop, cA, cB) {
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const P = (u, v, dz) => r.worldToScreen(x + ca * u - sa * v, y + sa * u + ca * v, z0 + dz);
+  const t0 = P(-hx, -hy, h), t1 = P(hx, -hy, h), t2 = P(hx, hy, h), t3 = P(-hx, hy, h);
+  const b0 = P(-hx, -hy, 0), b1 = P(hx, -hy, 0), b2 = P(hx, hy, 0), b3 = P(-hx, hy, 0);
+  r.poly([t0, t1, t2, t3], cTop);
+  // 朝向屏幕下方的两个侧面才可见
+  if (ca + sa > 0) r.poly([t0, t1, b1, b0], cA);
+  else r.poly([t2, t3, b3, b2], cA);
+  if (-sa + ca > 0) r.poly([t1, t2, b2, b1], cB);
+  else r.poly([t3, t0, b0, b3], cB);
+}
+
+module.exports = { ground, rrect, tired, propVariant, viOf, isoBox };

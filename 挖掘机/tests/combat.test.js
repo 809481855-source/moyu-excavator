@@ -20,24 +20,24 @@ world.zombies.push(near, tip, far, rear, dead);
 assert.strictEqual(ex.tryAttack(), true);
 assert.strictEqual(ex.tryDig(), false);
 assert.strictEqual(ex.updateTool(0.17, world), null);
-assert.strictEqual(near.hp, 60);
+assert.strictEqual(near.hp, near.maxHp);
 const attack = ex.updateTool(0.02, world);
 assert.strictEqual(attack.hitCount, 2);
-assert.strictEqual(near.hp, 60 - CONFIG.EXCAVATOR.ATTACK_DAMAGE);
-assert.strictEqual(tip.hp, 60 - CONFIG.EXCAVATOR.ATTACK_DAMAGE);
-assert.strictEqual(far.hp, 60);
-assert.strictEqual(rear.hp, 60);
+assert.strictEqual(near.hp, near.maxHp - CONFIG.EXCAVATOR.ATTACK_DAMAGE);
+assert.strictEqual(tip.hp, tip.maxHp - CONFIG.EXCAVATOR.ATTACK_DAMAGE);
+assert.strictEqual(far.hp, far.maxHp);
+assert.strictEqual(rear.hp, rear.maxHp);
 assert.strictEqual(ex.tryAttack(), false);
 assert.strictEqual(ex.updateTool(0.6, world), null);
-assert.strictEqual(near.hp, 60 - CONFIG.EXCAVATOR.ATTACK_DAMAGE);
+assert.strictEqual(near.hp, near.maxHp - CONFIG.EXCAVATOR.ATTACK_DAMAGE);
 
 const crushed = new Zombie(10.5, 10);
 world.zombies = [crushed];
 ex.crushZombies(world, 0.1);
 // 强化后的碾压伤害：巡航状态 0.1 秒约造成 46 点伤害
-assert(Math.abs(crushed.hp - 14) < 1e-6, '碾压应造成约 46 点伤害');
+assert(Math.abs(crushed.hp - (crushed.maxHp - 46)) < 1e-6, '碾压应造成约 46 点伤害');
 assert.strictEqual(ex.crushHits, 1);
-ex.crushZombies(world, 0.2);
+ex.crushZombies(world, 0.4);
 assert.strictEqual(crushed.isAlive, false);
 assert.deepStrictEqual(ex.crushKills, [crushed]);
 

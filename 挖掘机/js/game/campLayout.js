@@ -7,6 +7,8 @@
 // 玩家拖动建筑后，[{id,u,v}] 会存进抖音 Storage / localStorage，
 // 下次进游戏由 world.generateCamp() 自动套用。
 // ============================================================
+const { Platform } = require('../engine/platform.js');
+
 const STORAGE_KEY = 'moyu_camp_layout_v4';
 
 // 营地可用范围（world.generateCamp 用同一套数字）
@@ -91,17 +93,9 @@ function validatePlacement(id, u, v, list) {
 }
 
 function readRaw() {
-  try {
-    if (typeof tt !== 'undefined' && tt.getStorageSync) {
-      const s = tt.getStorageSync(STORAGE_KEY);
-      if (s) return typeof s === 'string' ? JSON.parse(s) : s;
-    }
-    if (typeof localStorage !== 'undefined') {
-      const s = localStorage.getItem(STORAGE_KEY);
-      if (s) return JSON.parse(s);
-    }
-  } catch (e) { /* 存储不可用时忽略 */ }
-  return null;
+  const s = Platform.store.get(STORAGE_KEY);
+  if (!s) return null;
+  try { return typeof s === 'string' ? JSON.parse(s) : s; } catch (e) { return null; }
 }
 
 // 读取玩家保存的布局：{ id: {u,v} }
@@ -130,18 +124,11 @@ function saveLayoutList(list) {
     });
   }
   const s = JSON.stringify(data);
-  try {
-    if (typeof tt !== 'undefined' && tt.setStorageSync) { tt.setStorageSync(STORAGE_KEY, s); return true; }
-    if (typeof localStorage !== 'undefined') { localStorage.setItem(STORAGE_KEY, s); return true; }
-  } catch (e) { /* ignore */ }
-  return false;
+  return Platform.store.set(STORAGE_KEY, s);
 }
 
 function clearSavedLayout() {
-  try {
-    if (typeof tt !== 'undefined' && tt.removeStorageSync) tt.removeStorageSync(STORAGE_KEY);
-    if (typeof localStorage !== 'undefined') localStorage.removeItem(STORAGE_KEY);
-  } catch (e) { /* ignore */ }
+  Platform.store.remove(STORAGE_KEY);
 }
 
 module.exports = {

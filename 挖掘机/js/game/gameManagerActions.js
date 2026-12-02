@@ -25,9 +25,15 @@ module.exports = {
     if (this.messages.length > 4) this.messages.shift();
   },
   floatText(x, y, text, color = '#FFD86A') {
+    // 巨量尸潮时击杀飘字会刷屏，限制数量（文字描边很贵）
+    if (this.floatTexts.length > (this.phonePerf ? 22 : 60)) return;
     this.floatTexts.push({ x, y, text, color, life: 1.1, max: 1.1, vy: -0.9 });
   },
   burst(x, y, color, count = 8, power = 1.6, z = 0.3) {
+    // 粒子总量硬上限：巨量尸潮集中死亡时避免上千粒子叠满屏幕导致手机发热
+    const cap = this.phonePerf ? 260 : 760;
+    if (this.particles.length >= cap) return;
+    if (this.particles.length + count > cap) count = Math.max(1, cap - this.particles.length);
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
       const sp = (0.6 + Math.random()) * power;
@@ -47,7 +53,10 @@ module.exports = {
   bloodSpray(x, y, angle, power = 1) {
     const p = Math.max(0.5, Math.min(2.2, power));
     const base = angle == null ? Math.random() * Math.PI * 2 : angle;
-    const count = Math.round(18 * p);
+    let count = Math.round(18 * p);
+    const cap = this.phonePerf ? 260 : 760;
+    if (this.particles.length >= cap) count = 0;
+    else if (this.particles.length + count > cap) count = Math.max(1, cap - this.particles.length);
     for (let i = 0; i < count; i++) {
       const a = base + (Math.random() - 0.5) * 2.6;
       const sp = (1.4 + Math.random() * 3.8) * p;
@@ -122,6 +131,14 @@ module.exports = {
       if (this.inRect(pos, this.settingsMuteRect)) {
         this.audio.play('tap');
         this.audio.toggleMute();
+        return;
+      }
+      if (this.inRect(pos, this.settingsAccountRect)) {
+        this.audio.play('tap');
+        this.ui.showSettings = false;
+        this._setDrag = null;
+        // 先存档再回登录界面，切换账号不会丢进度
+        this.logoutToLogin();
         return;
       }
       if (this.inRect(pos, this.settingsGuideRect)) {
@@ -210,6 +227,11 @@ module.exports = {
 
     // 重新开局确认框优先接管点击
     if (this.ui.confirmRestart) {
+      if (this.inRect(pos, this.confirmCloseRect)) {
+        this.audio.play('ui_close');
+        this.ui.confirmRestart = false;
+        return;
+      }
       for (const b of this.confirmButtons || []) {
         if (this.inRect(pos, b)) {
           this.audio.play('tap');
@@ -364,7 +386,7 @@ module.exports = {
         if (ex.launchMissile(this.world)) {
           this.actionTimers.missile = this.actionCooldowns.missile;
           this.audio.play('missile_launch');
-          this.toast('🚀 导弹发射', 1.2);
+          this.toast('🚀 导弹连射 ×4', 1.2);
         } else if (ex.missileCooldown <= 0) this.toast('没有可锁定的目标', 1.2);
       }
     }

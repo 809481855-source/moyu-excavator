@@ -4,6 +4,8 @@
 // 拖动、复制、删除、添加后的结果存在 Storage 里，
 // 下次世界生成时由 world.applyDevLayout() 自动套用。
 // ============================================================
+const { Platform } = require('../engine/platform.js');
+
 const STORAGE_KEY = 'moyu_dev_world_v2';
 
 // 可添加的建筑（对应 Building 的类型表）
@@ -130,13 +132,9 @@ function resourceLabel(type) { return labelOf(RESOURCE_LIST, type); }
 function buildingLabel(type) { return labelOf(BUILDING_LIST, type); }
 
 function readRaw() {
-  try {
-    let s = null;
-    if (typeof tt !== 'undefined' && tt.getStorageSync) s = tt.getStorageSync(STORAGE_KEY);
-    if (!s && typeof localStorage !== 'undefined') s = localStorage.getItem(STORAGE_KEY);
-    if (!s) return null;
-    return typeof s === 'string' ? JSON.parse(s) : s;
-  } catch (e) { return null; }
+  const s = Platform.store.get(STORAGE_KEY);
+  if (!s) return null;
+  try { return typeof s === 'string' ? JSON.parse(s) : s; } catch (e) { return null; }
 }
 
 // 读取荒野摆放；没有保存过返回 null
@@ -152,11 +150,8 @@ function hasWorldLayout() {
 
 function saveWorldLayout(data) {
   try {
-    const s = JSON.stringify(data);
-    if (typeof tt !== 'undefined' && tt.setStorageSync) { tt.setStorageSync(STORAGE_KEY, s); return true; }
-    if (typeof localStorage !== 'undefined') { localStorage.setItem(STORAGE_KEY, s); return true; }
-  } catch (e) { /* 存储不可用时静默失败 */ }
-  return false;
+    return Platform.store.set(STORAGE_KEY, JSON.stringify(data));
+  } catch (e) { return false; }
 }
 
 module.exports = {

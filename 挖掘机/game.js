@@ -3,6 +3,7 @@ const { CONFIG } = require('./js/engine/config.js');
 const { GameManager } = require('./js/game/gameManager.js');
 const { Sprites } = require('./js/engine/sprites.js');
 const { UI } = require('./js/ui/uiTheme.js');
+const { Platform } = require('./js/engine/platform.js');
 const SPRITE_MANIFEST = require('./assets/sprites/manifest.js');
 
 function getSystemSize() {
@@ -24,11 +25,12 @@ function getSystemSize() {
 
 // 计算窗口 → 后备缓冲像素 / 设计坐标系缩放（初始化与窗口变化共用）
 function computeViewport(sys) {
-  // 后备缓冲像素上限：大窗口 / 高 DPR 下限制总像素，避免填充率爆掉
-  // 高清优先：上限放宽，1080p / 2K 屏也能拿到接近 1.5~2 倍像素，不再被浏览器放大发糊
-  const MAX_BACK_PX = 4.8e6;
-  // 高清优先：按设备 DPR 出图（上限 3），尽量做到 1 个设备像素对应 1 个后备缓冲像素
-  let dpr = Math.max(1, Math.min(3, sys.dpr || 1));
+  // 手机端（≤480 CSS px）限制后备缓冲像素与 DPR：巨量尸潮时填充率是发热主因，
+  // 把 DPR 上限压到 2、总像素压到 260 万，画面依旧清晰但 GPU 负担接近腰斩。
+  const phone = sys.w <= 480;
+  const MAX_BACK_PX = phone ? 2.6e6 : 4.8e6;
+  // 桌面高清优先：按设备 DPR 出图（上限 3）；手机上限 2
+  let dpr = Math.max(1, Math.min(phone ? 2 : 3, sys.dpr || 1));
   if (sys.w * sys.h * dpr * dpr > MAX_BACK_PX) {
     dpr = Math.max(1, Math.sqrt(MAX_BACK_PX / (sys.w * sys.h)));
   }
@@ -82,6 +84,13 @@ function applyViewport(game) {
   if (prevTier !== UI.tier && typeof game.computeLayout === 'function') {
     game.layout = game.computeLayout();
     game.setupActionButtons();
+    // 性能档位同步切换（手机 30 帧 / 桌面 60 帧）
+    game.phonePerf = UI.isPhone();
+    game.targetFrameMs = game.phonePerf ? (1000 / 30) : (1000 / CONFIG.TARGET_FPS);
+    if (game.world) {
+      game.world.mobile = game.phonePerf;
+      game.world.bloodMax = game.phonePerf ? 180 : 420;
+    }
   }
 }
 
@@ -216,12 +225,13 @@ function init() {
   }
 }
 
-if (typeof tt !== 'undefined') {
+// 小游戏容器（微信 wx / 抖音 tt）直接启动；剩下的是 Node 与浏览器
+if (Platform.isMiniGame()) {
   try { init(); } catch (e) { console.error('初始化失败:', e); }
 } else if (typeof module !== 'undefined' && module.exports) {
   module.exports = { init };
   if (typeof require !== 'undefined' && require.main === module) {
-    console.log('挖掘机末日探索 — 请在抖音开发者工具中运行');
+    console.log('挖掘机末日探索 — 请在微信/抖音开发者工具中运行');
   }
 } else if (typeof document !== 'undefined') {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

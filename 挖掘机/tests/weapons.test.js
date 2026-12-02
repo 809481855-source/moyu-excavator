@@ -20,8 +20,19 @@ const building = { x: 4, y: 0, hp: 100, takeDamage(n) { this.hp -= n; return thi
 const victim = zombie(4, 1, 240);
 const missileWorld = { zombies: [victim], buildings: [protectedBuilding, building], inCamp: x => x === 1, removeBuilding(b) { this.buildings.splice(this.buildings.indexOf(b), 1); } };
 assert.strictEqual(ex.launchMissile(missileWorld), true);
+assert.strictEqual(ex.missiles.length, 1);
 assert.strictEqual(ex.missiles[0].target, building);
+assert.strictEqual(ex.missileSalvo, 3);
 assert.strictEqual(ex.launchMissile(missileWorld), false);
+// 逐发连射：每 0.25 秒补发一枚，共 4 枚
+ex.updateWeapons(0.25, missileWorld);
+assert.strictEqual(ex.missiles.length, 2);
+assert.strictEqual(ex.missiles[1].target, building);
+ex.updateWeapons(0.25, missileWorld);
+assert.strictEqual(ex.missiles.length, 3);
+ex.updateWeapons(0.25, missileWorld);
+assert.strictEqual(ex.missiles.length, 4);
+assert.strictEqual(ex.missileSalvo, 0);
 ex.updateWeapons(2, missileWorld);
 assert.strictEqual(protectedBuilding.hp, 100);
 assert.strictEqual(missileWorld.buildings.includes(building), false);
@@ -48,37 +59,54 @@ const expectedLaunch = (model, rotation, tube, along) => {
   const [u, v, z] = launcherPoint(model, tube, along);
   return projectVehicle(renderer, 2, 3, rotation, vehicleScale(model), u, v, z + 0.008);
 };
+assert.strictEqual(launcher.launchMissile(launches), true);
+assert.strictEqual(launcher.missiles.length, 1);
+assert.strictEqual(launcher.missileSalvo, 3);
 for (let i = 0; i < 4; i++) {
-  assert.strictEqual(launcher.launchMissile(launches), true);
-  const missile = launcher.missiles[0];
+  if (i > 0) launcher.updateWeapons(0.25, launches);
+  const missile = launcher.missiles[launcher.missiles.length - 1];
   assert.strictEqual(missile.tube, i);
+  assert.strictEqual(missile.age, 0);
+  const base = positions.length;
   launcher.renderWeapons(renderer);
   const expected = expectedLaunch(launcher.getModel(), Math.PI / 3, i, 0.52);
-  assert.ok(Math.hypot(positions[i].x - expected.x, positions[i].y - expected.y) < 1e-9);
-  launcher.updateWeapons(2.5, launches);
+  const rendered = positions[base + launcher.missiles.length - 1];
+  assert.ok(Math.hypot(rendered.x - expected.x, rendered.y - expected.y) < 1e-9);
 }
-assert.strictEqual(target.hp, 9600);
+assert.strictEqual(launcher.missiles.length, 4);
+assert.strictEqual(launcher.missileSalvo, 0);
 assert.strictEqual(launcher.missileTube, 0);
+launcher.updateWeapons(2, launches);
+assert.strictEqual(target.hp, 10000 - 4 * 100);
+assert.strictEqual(launcher.missiles.length, 0);
 for (const [view, rotation] of [0, Math.PI / 4, Math.PI / 2, Math.PI, -Math.PI / 2].entries()) {
   launcher.setModel(['classic', 'marine', 'stealth', 'gold', 'forest'][view]);
   launcher.rotation = rotation;
+  const model = launcher.getModel();
+  launcher.missiles.length = 0;
+  launcher.missileSalvo = 0;
+  launcher.missileCooldown = 0;
+  assert.strictEqual(launcher.launchMissile(launches), true);
   for (let i = 0; i < 4; i++) {
-    assert.strictEqual(launcher.launchMissile(launches), true);
-    const missile = launcher.missiles[0];
-    const start = expectedLaunch(launcher.getModel(), rotation, i, 0.52);
-    const forward = expectedLaunch(launcher.getModel(), rotation, i, 3.52);
+    if (i > 0) launcher.updateWeapons(0.25, launches);
+    const missile = launcher.missiles[launcher.missiles.length - 1];
+    assert.strictEqual(missile.tube, i);
+    const start = expectedLaunch(model, rotation, i, 0.52);
+    const forward = expectedLaunch(model, rotation, i, 3.52);
+    const base = positions.length;
+    const angleBase = angles.length;
     launcher.renderWeapons(renderer);
-    const origin = positions[positions.length - 1];
+    const origin = positions[base + launcher.missiles.length - 1];
     assert.ok(Math.hypot(origin.x - start.x, origin.y - start.y) < 1e-9);
-    assert.ok(Math.abs(angles[angles.length - 1] - Math.atan2(forward.y - start.y, forward.x - start.x)) < 1e-9);
+    assert.ok(Math.abs(angles[angleBase + launcher.missiles.length - 1] - Math.atan2(forward.y - start.y, forward.x - start.x)) < 1e-9);
     missile.age = 0.00001;
     launcher.renderWeapons(renderer);
     const moved = positions[positions.length - 1];
     const cross = (moved.x - start.x) * (forward.y - start.y) - (moved.y - start.y) * (forward.x - start.x);
     assert.ok(Math.abs(cross) < 1e-7);
-    launcher.missiles.length = 0;
-    launcher.missileCooldown = 0;
   }
+  launcher.missiles.length = 0;
+  launcher.missileCooldown = 0;
 }
 const gunner = new Excavator(3, 4);
 gunner.rotation = Math.PI / 4;

@@ -1,4 +1,6 @@
 // 输入处理 v2 — 逻辑分辨率适配 + 浮动摇杆 + 点按
+const { Platform } = require('./platform.js');
+
 class InputManager {
   constructor(canvas, viewW, viewH) {
     this.canvas = canvas;
@@ -30,23 +32,20 @@ class InputManager {
   }
 
   setupKeyboard() {
-    if (typeof tt !== 'undefined' && tt.onKeyDown) {
-      tt.onKeyDown((e) => { this.keys[e.keyCode] = true; });
-      tt.onKeyUp && tt.onKeyUp((e) => { this.keys[e.keyCode] = false; });
-    } else if (typeof window !== 'undefined') {
-      window.addEventListener('keydown', (e) => {
+    Platform.bindKeyboard({
+      down: (e) => {
         this.keys[e.keyCode] = true;
         if (e.code) this.keys[e.code] = true;
         if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown' ||
           e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
           if (e.preventDefault) e.preventDefault();
         }
-      });
-      window.addEventListener('keyup', (e) => {
+      },
+      up: (e) => {
         this.keys[e.keyCode] = false;
         if (e.code) this.keys[e.code] = false;
-      });
-    }
+      }
+    });
   }
 
   getPos(t) {
@@ -76,13 +75,15 @@ class InputManager {
       return out;
     };
 
-    if (typeof tt !== 'undefined' && tt.onTouchStart) {
-      tt.onTouchStart((e) => this.onStart(normalize(e)));
-      tt.onTouchMove((e) => this.onMove(normalize(e)));
-      tt.onTouchEnd((e) => this.onEnd(normalize(e)));
-      tt.onTouchCancel && tt.onTouchCancel((e) => this.onEnd(normalize(e), true));
-      return;
-    }
+    // 小游戏容器（微信 wx / 抖音 tt）用原生触摸回调；
+    // 浏览器没有这套 API，再退回 Canvas 事件 + 鼠标模拟
+    const bound = Platform.bindTouch({
+      start: (e) => this.onStart(normalize(e)),
+      move: (e) => this.onMove(normalize(e)),
+      end: (e) => this.onEnd(normalize(e)),
+      cancel: (e) => this.onEnd(normalize(e), true)
+    });
+    if (bound) return;
 
     if (!this.canvas || !this.canvas.addEventListener) return;
 

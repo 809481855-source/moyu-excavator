@@ -123,7 +123,7 @@ function renderWildProp(r, p) {
   if (def) {
     // 影子随昼夜与天气变化，不能烘进精灵，每帧单独贴一次
     ground(r, p.x, p.y, def.sh[0] * def.s, def.sh[1] * def.s, 0.42);
-    const spr = defenseSprite(r, p, def);
+    const spr = defenseSprite(r, p, def, fn);
     if (spr && r.ctx && r.ctx.drawImage) {
       r.drawWorldSprite(spr, spr.bx, spr.by);
       return true;

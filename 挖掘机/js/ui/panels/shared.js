@@ -34,8 +34,9 @@ function modelPartNames(m) {
 }
 
 // 按宽度折行（最多 maxLines 行，超出用省略号收口）
-function wrapLines(ctx, text, maxW, size, bold, maxLines) {
-  const s = UI.fs(size);
+// floor：字号下限，弹框统一传 20，保证换行后也不会缩到看不清
+function wrapLinesCore(ctx, text, maxW, size, bold, maxLines, floor) {
+  const s = Math.max(floor || 0, UI.fs(size));
   ctx.font = (bold ? 'bold ' : '') + s + 'px "PingFang SC", sans-serif';
   const chars = String(text).split('');
   const lines = [];
@@ -53,6 +54,14 @@ function wrapLines(ctx, text, maxW, size, bold, maxLines) {
     return cut;
   }
   return lines;
+}
+
+function wrapLines(ctx, text, maxW, size, bold, maxLines) {
+  return wrapLinesCore(ctx, text, maxW, size, bold, maxLines, 0);
+}
+
+function wrapLinesDialog(ctx, text, maxW, size, bold, maxLines) {
+  return wrapLinesCore(ctx, text, maxW, size, bold, maxLines, UI.DIALOG_MIN);
 }
 
 // 车库改装：当前等级下的效果文案
@@ -73,5 +82,5 @@ function upgradeEffectText(key, lv) {
 
 
 module.exports = {
-  clipRound, MODEL_ACC_LABEL, modelPartNames, wrapLines, upgradeEffectText
+  clipRound, MODEL_ACC_LABEL, modelPartNames, wrapLines, wrapLinesDialog, upgradeEffectText
 };

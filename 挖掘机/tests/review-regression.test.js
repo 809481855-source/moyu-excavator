@@ -23,7 +23,7 @@ const dead = new Zombie(0, 0);
 dead.takeDamage(1000);
 const live = new Zombie(0, 0);
 npc.update(0, { excavator: { x: npc.x, y: npc.y, rotation: 0 }, getZombiesInRange() { return [dead, live]; } });
-assert.strictEqual(live.hp, 45);
+assert.strictEqual(live.hp, live.maxHp - 15);
 
 const world = Object.create(World.prototype);
 Object.assign(world, { shelter, excavator: new Excavator(0, 0), npcs: [npc], zombies: [], buildings: [], resourceDrops: [], fuelMsg: [], sfxQueue: [] });

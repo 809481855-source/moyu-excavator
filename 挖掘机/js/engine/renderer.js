@@ -386,10 +386,10 @@ class IsometricRenderer {
       ctx.fillRect(0, 0, W, H);
     }
 
-    // 白天整体提亮（阳光下的高调曝光感）
-    if (this.nightK < 0.35 && (this.overcast || 0) < 0.5) {
-      const lift = 0.06 * (1 - (this.overcast || 0) / 0.5) * (1 - this.nightK / 0.35);
-      ctx.fillStyle = 'rgba(255,247,228,' + lift + ')';
+    // 整体曝光补偿：白天提亮更明显，夜里只轻抬暗部保住夜色层次
+    const exposure = (0.06 + 0.10 * Math.max(0, 1 - this.nightK)) * (1 - (this.overcast || 0) * 0.35);
+    if (exposure > 0.004) {
+      ctx.fillStyle = 'rgba(255,247,228,' + exposure + ')';
       ctx.fillRect(0, 0, W, H);
     }
 

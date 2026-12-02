@@ -2,7 +2,7 @@
 // 营地防御堆垛（沙袋墙 / 杂物堆 / 木箱 / 轮胎 / 油桶 / 车壳）
 // 纯装饰，不参与碰撞与采集
 // ============================================================
-const { ground, rrect, tired, propVariant, viOf } = require('./shared.js');
+const { ground, rrect, tired, propVariant, viOf, isoBox } = require('./shared.js');
 
 // ============================================================
 // 营地防御堆垛：沿铁丝网内外侧堆放，纯装饰（不参与碰撞与采集）
@@ -26,8 +26,8 @@ const DEF_PILES = {
 };
 
 // 堆垛是静态几何：按「种类 + 朝向」烘焙成精灵，每帧只贴一次图
-function defenseSprite(r, p, def) {
-  if (!r.worldSprite) return null;
+function defenseSprite(r, p, def, draw) {
+  if (!r.worldSprite || typeof draw !== 'function') return null;
   const s = def.s;
   const q = ((Math.round(p.rot / (Math.PI / 2)) % 4) + 4) % 4;
   // 相机清零后投影包围盒角点（与 fenceSprite 同样的做法）
@@ -50,23 +50,9 @@ function defenseSprite(r, p, def) {
   const bx = minX, by = minY, bw = maxX - minX, bh = maxY - minY;
   const key = 'def|' + p.kind + '|' + q + '|' + propVariant(p);
   const proxy = { x: p.x, y: p.y, kind: p.kind, s: s, rot: p.rot, ang: 0, vi: propVariant(p) };
-  const spr = r.worldSprite(key, bx, by, bw, bh, 4, (rr) => DRAWERS[p.kind](rr, proxy));
+  const spr = r.worldSprite(key, bx, by, bw, bh, 4, (rr) => draw(rr, proxy));
   if (!spr) return null;
   return { canvas: spr.canvas, w: spr.w, h: spr.h, bx: bx, by: by };
-}
-
-// 扁平等距箱体：顶面 + 两个受光侧面，纯色多边形，不用渐变（营地内堆垛数量多，省开销）
-function isoBox(r, x, y, z0, a, hx, hy, h, cTop, cA, cB) {
-  const ca = Math.cos(a), sa = Math.sin(a);
-  const P = (u, v, dz) => r.worldToScreen(x + ca * u - sa * v, y + sa * u + ca * v, z0 + dz);
-  const t0 = P(-hx, -hy, h), t1 = P(hx, -hy, h), t2 = P(hx, hy, h), t3 = P(-hx, hy, h);
-  const b0 = P(-hx, -hy, 0), b1 = P(hx, -hy, 0), b2 = P(hx, hy, 0), b3 = P(-hx, hy, 0);
-  r.poly([t0, t1, t2, t3], cTop);
-  // 朝向屏幕下方的两个侧面才可见
-  if (ca + sa > 0) r.poly([t0, t1, b1, b0], cA);
-  else r.poly([t2, t3, b3, b2], cA);
-  if (-sa + ca > 0) r.poly([t1, t2, b2, b1], cB);
-  else r.poly([t3, t0, b0, b3], cB);
 }
 
 // 沙袋墙（沿栅栏方向的长条堆叠；每段的层数、顶部配件不同）

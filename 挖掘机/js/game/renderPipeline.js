@@ -78,9 +78,8 @@ class RenderPipeline {
     // 灯光位置传入压暗幕布，让灯下自然透光、保持清晰（不贴画面，只少盖一层）
     r.applyLighting(0.016, this.litHoles(r));
     this.world.renderNightLights(r);
-    this.world.renderWeather(r);
-    // 蓝天白云：高空云层压在光照之后，晴天时缓慢飘过海岛
-    if (this.world.renderClouds) this.world.renderClouds(r);
+    // 手机端巨量尸潮时跳过全屏天气叠加，减少填充率
+    if (!(this.phonePerf && this.world.zombies.length > 40)) this.world.renderWeather(r);
 
     // 世界锚定特效（布局编辑时不需要，避免挡住建筑）
     if (!this.editMode) {

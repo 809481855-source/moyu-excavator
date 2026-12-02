@@ -1,4 +1,6 @@
 // 游戏 UI 主题与任务链配置（供 HUD / 面板 / 主逻辑共用）
+const { Platform } = require('../engine/platform.js');
+
 const UI = {
   panel: '#3B2A1C',
   panelLite: '#F5E9D2',
@@ -42,21 +44,11 @@ function phoneSize(n) {
 }
 
 function fontRawGet(key) {
-  try {
-    if (typeof tt !== 'undefined' && tt.getStorageSync) {
-      const v = tt.getStorageSync(key);
-      if (v) return v;
-    }
-    if (typeof localStorage !== 'undefined') return localStorage.getItem(key);
-  } catch (e) { /* 存储不可用时用默认值 */ }
-  return null;
+  return Platform.store.get(key);
 }
 
 function fontRawSet(key, value) {
-  try {
-    if (typeof tt !== 'undefined' && tt.setStorageSync) { tt.setStorageSync(key, value); return; }
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
-  } catch (e) { /* ignore */ }
+  Platform.store.set(key, value);
 }
 
 // 窗口宽度变化时重新分档（≤480 CSS px 视为手机档）
@@ -109,6 +101,33 @@ UI.fit = function (ctx, text, maxW, size, bold, family) {
     const w = ctx.measureText(String(text)).width;
     if (w > maxW) {
       s = Math.max(9, Math.floor(s * maxW / w));
+      ctx.font = (bold ? 'bold ' : '') + s + 'px ' + fam;
+    }
+  }
+  return s;
+};
+
+// ---------------- 弹框字号下限 ----------------
+// 用户硬约束：所有弹框内文字不小于 20px。桌面档原来沿用 10–16 的设计字号，
+// 在竖屏设计分辨率缩放到横屏窗口后只剩几像素，这里统一抬到 20 的下限；
+// 手机档 UI.fs 本来就映射到 20–40，取 max 后字号不变，不会破坏已验证的手机排版。
+UI.DIALOG_MIN = 20;
+UI.fsDialog = function (n) {
+  return Math.max(UI.DIALOG_MIN, UI.fs(n));
+};
+UI.fontDialog = function (size, bold, family) {
+  return (bold ? 'bold ' : '') + UI.fsDialog(size) + 'px ' +
+    (family || '"PingFang SC", sans-serif');
+};
+// 弹框专用自适应：只允许缩到 20px，再小就交给换行处理
+UI.fitDialog = function (ctx, text, maxW, size, bold, family) {
+  const fam = family || '"PingFang SC", sans-serif';
+  let s = UI.fsDialog(size);
+  ctx.font = (bold ? 'bold ' : '') + s + 'px ' + fam;
+  if (maxW > 0 && ctx.measureText) {
+    const w = ctx.measureText(String(text)).width;
+    if (w > maxW) {
+      s = Math.max(UI.DIALOG_MIN, Math.floor(s * maxW / w));
       ctx.font = (bold ? 'bold ' : '') + s + 'px ' + fam;
     }
   }

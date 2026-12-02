@@ -1,5 +1,6 @@
 ﻿// 游戏管理器 v4 — HUD / 相机 / 交互 / 特效
 const { CONFIG, GameState } = require('../engine/config.js');
+const { Platform } = require('../engine/platform.js');
 const { IsometricRenderer, TILE_W, TILE_H } = require('../engine/renderer.js');
 const { InputManager } = require('../engine/input.js');
 const { AudioEngine } = require('../engine/audio.js');
@@ -20,37 +21,26 @@ const {
   hasWorldLayout, saveWorldLayout
 } = require('./devLayout.js');
 
-// ---------------- 存档（抖音小游戏 Storage / 浏览器 localStorage） ----------------
+// ---------------- 存档（小游戏 Storage / 浏览器 localStorage，统一走适配层） ----------------
 // 默认键保留给未登录/旧存档；登录后按账号切换成 moyu_excavator_save_v1@<账号id>
 const SAVE_KEY = 'moyu_excavator_save_v1';
 
 function saveRaw(obj, key) {
   try {
-    const s = JSON.stringify(obj);
-    const k = key || SAVE_KEY;
-    if (typeof tt !== 'undefined' && tt.setStorageSync) { tt.setStorageSync(k, s); return true; }
-    if (typeof localStorage !== 'undefined') { localStorage.setItem(k, s); return true; }
-  } catch (e) { /* 存储不可用时静默失败 */ }
-  return false;
+    return Platform.store.set(key || SAVE_KEY, JSON.stringify(obj));
+  } catch (e) { return false; }
 }
 
 function loadRaw(key) {
   try {
-    const k = key || SAVE_KEY;
-    let s = null;
-    if (typeof tt !== 'undefined' && tt.getStorageSync) s = tt.getStorageSync(k);
-    if (!s && typeof localStorage !== 'undefined') s = localStorage.getItem(k);
+    const s = Platform.store.get(key || SAVE_KEY);
     if (!s) return null;
     return typeof s === 'string' ? JSON.parse(s) : s;
   } catch (e) { return null; }
 }
 
 function clearRaw(key) {
-  try {
-    const k = key || SAVE_KEY;
-    if (typeof tt !== 'undefined' && tt.removeStorageSync) tt.removeStorageSync(k);
-    if (typeof localStorage !== 'undefined') localStorage.removeItem(k);
-  } catch (e) { /* ignore */ }
+  Platform.store.remove(key || SAVE_KEY);
 }
 
 // ---------------- UI 配色 / 任务链 ----------------
@@ -115,6 +105,13 @@ class GameManager {
     // 世界层渲染倍率：固定 1:1（不再动态降分辨率，画面保持高清）
     this.renderScale = 1;
     this.scene = null;
+
+    // ---- 手机端降温：限帧 + 低画质预算 ----
+    // 手机档锁 30 帧（rAF 60Hz 时隔帧渲染），配合 DPR / 粒子 / 血迹限流，
+    // 显著降低巨量尸潮时的 GPU 填充率与 CPU 占用，从根源上减少发热。
+    this.phonePerf = UI.isPhone();
+    this.targetFrameMs = this.phonePerf ? (1000 / 30) : (1000 / CONFIG.TARGET_FPS);
+    this._lastStep = 0;
 
     // ---- 昼夜 / 夜袭 ----
     this.dayLength = CONFIG.DAY_LENGTH || 360;   // 现实秒 = 1 个游戏日（昼夜流速比原先慢一倍）
@@ -268,7 +265,8 @@ class GameManager {
       // 顶部信息条 / 左侧任务与车况 / 小地图 / 中轴通知区 / 载重条（HUD 与点击排除区共用）
       dateChip,
       resStart: phone ? 214 : 196,
-      resPadRight: phone ? 110 : 78,
+      // 桌面档右侧要完整让出「基地」按钮（62 宽 + 边距），第四格不再压到按钮下面
+      resPadRight: phone ? 110 : 96,
       resH: phone ? 56 : 40,
       quest,
       vehicle,
@@ -303,6 +301,9 @@ class GameManager {
       ? this._bootSave.worldSeed : 0;
     this.worldSeed = savedSeed > 0 ? savedSeed : (Math.floor(Math.random() * 2000000000) + 1);
     this.world.generateWorld(this.worldSeed);
+    // 手机端性能预算：世界层据此启用低开销 AI / 渲染 LOD 与血迹上限
+    this.world.mobile = !!this.phonePerf;
+    this.world.bloodMax = this.phonePerf ? 180 : 420;
     // 白天丧尸不出动：新开局的初始世界只保留地形与资源，黄昏后才会重新聚集尸群
     if (!(this.clock >= 0.62 || this.clock < 0.04)) this.world.zombies.length = 0;
     // 预载：先把营地建筑的昼夜贴图烘焙好，避免开到跟前才出现
@@ -324,6 +325,9 @@ class GameManager {
 
     this.clock = 0.24;
     this.nightStarted = false;
+    // 昼夜切换提示：进入游戏 5 秒后弹出「天亮了」横幅
+    this.phaseBanner = null;
+    this._introDawnT = 5;
     this.world.weather = CONFIG.WEATHER.CLEAR;
     if (this.world.wx) {
       this.world.wx.type = CONFIG.WEATHER.CLEAR;
@@ -461,9 +465,13 @@ class GameManager {
       if (typeof data.shelterHp === 'number') s.hp = data.shelterHp;
       this.clock = typeof data.clock === 'number' ? data.clock : this.clock;
       this.nightStarted = this.clock >= 0.66;
+      this.phaseBanner = null;
+      this._introDawnT = 5;
       this.bossRef = null;
       if (data.wave && typeof data.wave.active === 'boolean') {
         this.wave = Object.assign({ active: false, left: 0, total: 0, killed: 0, timer: 0 }, data.wave);
+        // 读档恢复尸潮时同步并发上限，避免旧存档沿用无上限导致手机过热
+        if (this.wave.active) this.world.hordeCap = this.phonePerf ? 120 : 200;
         if (this.wave.active && Array.isArray(data.zombies)) {
           this.world.zombies = data.zombies.map(saved => {
             const z = saved.isRaider
@@ -654,17 +662,51 @@ class GameManager {
   }
 
   // ========================================================
+  // ========================================================
+  // 顿帧触发：250ms 冷却期内只有更重的打击才能打断，
+  // 避免持续碾压时每帧刷新顿帧把玩法一直冻住
+  addHitStop(sec) {
+    const now = this.lastTime || 0;
+    const cooling = this._hsUntil && now < this._hsUntil;
+    // 冷却期内只有明显更重的打击才能打断（连续碾压不会一路冻结）
+    if (cooling && sec <= (this._hsAmp || 0) + 0.02) return;
+    if (!cooling) this._hsAmp = 0;
+    this._hsAmp = Math.max(this._hsAmp || 0, sec);
+    this.hitStop = Math.max(this.hitStop || 0, sec);
+    this._hsUntil = now + 250;
+  }
+
   loop(timestamp) {
-    if (!this.lastTime) this.lastTime = timestamp;
-    const dt = Math.min(0.05, (timestamp - this.lastTime) / 1000);
+    // 手机端限帧：不到目标帧间隔就直接跳过本次更新/渲染，
+    // 只保留 rAF 回调本身（几乎零开销），大幅降低持续发热。
+    if (!this._lastStep) this._lastStep = timestamp;
+    const elapsed = timestamp - this._lastStep;
+    if (this.targetFrameMs > 0 && elapsed < this.targetFrameMs - 1) {
+      if (typeof requestAnimationFrame !== 'undefined') {
+        requestAnimationFrame((t) => this.loop(t));
+      } else {
+        setTimeout(() => this.loop(Date.now()), this.targetFrameMs);
+      }
+      return;
+    }
+    const rawDt = Math.min(0.05, elapsed / 1000);
+    // 命中顿帧：把这段真实时间从玩法推进里扣掉（画面照常渲染），
+    // 撞击/碾压/爆炸的瞬间“停一拍”，打击重量明显提升，不影响任何数值
+    let dt = rawDt;
+    if (this.hitStop > 0) {
+      const used = Math.min(this.hitStop, rawDt);
+      this.hitStop -= used;
+      dt = rawDt - used;
+    }
+    this._lastStep = timestamp;
     this.lastTime = timestamp;
-    this.update(dt);
+    if (dt > 0.0005) this.update(dt);
     this.render();
-    this.updateQuality(dt);
+    this.updateQuality(rawDt);
     if (typeof requestAnimationFrame !== 'undefined') {
       requestAnimationFrame((t) => this.loop(t));
     } else {
-      setTimeout(() => this.loop(Date.now()), 1000 / CONFIG.TARGET_FPS);
+      setTimeout(() => this.loop(Date.now()), this.targetFrameMs);
     }
   }
 

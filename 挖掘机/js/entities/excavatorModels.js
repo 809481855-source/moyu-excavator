@@ -49,16 +49,38 @@ function shade(hex, factor) {
   return '#' + hex.slice(1).match(/../g).map(pair => Math.min(255, Math.round(parseInt(pair, 16) * factor)).toString(16).padStart(2, '0')).join('');
 }
 
-const MODELS = DESIGNS.map(([id, name, tag, desc, accent, armorStyle, scale, geom, acc, [wear, plate, glass]], index) => ({
-  id, name, tag, desc, accent, armorStyle, scale, serial: String(index + 1).padStart(2, '0'), wear,
-  flagColor: id === 'marine' ? '#C28141' : '#373231',
-  geom: { ...BASE_GEOM, ...geom }, acc: { ...NO_ACC, ...acc },
-  palette: { body: accent, bodyTop: shade(accent, 1.13), bodyDark: shade(accent, 0.65), bodyTrim: shade(accent, 0.86),
+// 朝白色混合提亮：保留色相与明暗关系，只整体抬亮度（避免直接乘系数导致高光溢出）
+function lift(hex, amount) {
+  return '#' + hex.slice(1).match(/../g).map(pair => {
+    const v = parseInt(pair, 16);
+    return Math.round(v + (255 - v) * amount).toString(16).padStart(2, '0');
+  }).join('');
+}
+
+// 车身配色整体提亮量：车体最明显，履带/装甲次之，驾驶舱补一层避免糊成黑块
+const LIFT = {
+  body: 0.18, bodyTop: 0.10, bodyDark: 0.18, bodyTrim: 0.18, hood: 0.18,
+  chassis: 0.14, track: 0.14, trackTop: 0.14, trackWear: 0.12, cab: 0.18, cabDark: 0.08,
+  bucket: 0.14, bucketDark: 0.16, bucketLight: 0.08
+};
+
+const MODELS = DESIGNS.map(([id, name, tag, desc, accent, armorStyle, scale, geom, acc, [wear, plate, glass]], index) => {
+  const palette = {
+    body: accent, bodyTop: shade(accent, 1.13), bodyDark: shade(accent, 0.65), bodyTrim: shade(accent, 0.86),
     hood: shade(accent, 0.97), chassis: shade(plate, 0.76), chassisDark: shade(plate, 0.42),
     track: shade(plate, 0.54), trackTop: shade(plate, 0.66), trackWear: shade(plate, 0.90),
     cab: '#343B3C', cabDark: '#222629', glass: shade(glass, 1.34), glassHi: shade(glass, 2.05), glassDeep: shade(glass, 0.72),
-    bucket: plate, bucketDark: shade(plate, 0.62), bucketLight: shade(plate, 1.39) }
-}));
+    bucket: plate, bucketDark: shade(plate, 0.62), bucketLight: shade(plate, 1.39)
+  };
+  for (const key in LIFT) palette[key] = lift(palette[key], LIFT[key]);
+  return {
+    id, name, tag, desc, accent, armorStyle, scale, serial: String(index + 1).padStart(2, '0'),
+    wear: lift(wear, 0.12),
+    flagColor: id === 'marine' ? '#C28141' : '#373231',
+    geom: { ...BASE_GEOM, ...geom }, acc: { ...NO_ACC, ...acc },
+    palette
+  };
+});
 
 const DEFAULT_MODEL_ID = 'classic';
 const MODEL_MAP = new Map(MODELS.map(model => [model.id, model]));

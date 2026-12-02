@@ -55,7 +55,10 @@ assert.strictEqual(gm.wave.active, false);
 stored = JSON.stringify({ v: 2, clock: 0.8, day: 1 });
 assert.strictEqual(gm.loadGame(), true);
 assert.strictEqual(gm.wave.active, true);
-assert.strictEqual(gm.wave.left, 6);
+// 夜间尸潮改为无限分批：读档进入夜晚后立即开始第 1 批 40 只
+assert.strictEqual(gm.wave.batch, 1);
+assert.strictEqual(gm.wave.batchSize, 40);
+assert.strictEqual(gm.wave.left, 40);
 stored = JSON.stringify({ v: 2, clock: 0.5, day: 1, time: 50 });
 assert.strictEqual(gm.loadGame(), true);
 assert.strictEqual(gm.guideStage, 3);

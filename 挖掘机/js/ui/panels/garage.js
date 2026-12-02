@@ -30,9 +30,9 @@ module.exports = {
     const keys = ['bucket', 'driveshaft', 'armor', 'tank'];
     const pw = phone ? W - 40 : Math.min(560, W - 48);
     const rowH = phone ? 104 : 80;
-    const headH = phone ? 96 : 66;
-    const sectionH = phone ? 36 : 28;
-    const footerH = phone ? 122 : 100;
+    const headH = phone ? 96 : 76;
+    const sectionH = phone ? 36 : 34;
+    const footerH = phone ? 122 : 112;
     const ph = headH + (phone ? 50 : 48) + sectionH + keys.length * rowH + footerH;
     const px = (W - pw) / 2, py = Math.max(12, (H - ph) / 2);
     this.garageRect = { x: px, y: py, w: pw, h: ph };
@@ -45,33 +45,33 @@ module.exports = {
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = UI.font(phone ? 24 : 20, true);
+    ctx.font = UI.fontDialog(phone ? 24 : 20, true);
     ctx.fillStyle = '#F7EEDA';
-    ctx.fillText('🔧 车库改装', px + 24, py + (phone ? 38 : 28));
-    ctx.font = UI.font(phone ? 14 : 12);
+    ctx.fillText('🔧 车库改装', px + 24, py + (phone ? 38 : 26));
+    ctx.font = UI.fontDialog(phone ? 14 : 13);
     ctx.fillStyle = '#C7A981';
-    ctx.fillText('改装立刻生效 · 与幸存者加成叠加', px + 24, py + (phone ? 70 : 50));
+    ctx.fillText('改装立刻生效 · 与幸存者加成叠加', px + 24, py + (phone ? 70 : 54));
 
     // 关闭按钮
     const cbs = phone ? 56 : 40;
     const cbx = px + pw - cbs - (phone ? 14 : 12), cby = py + (headH - cbs) / 2;
-    this.garageCloseRect = { x: cbx - 10, y: cby - 10, w: cbs + 20, h: cbs + 20 };
-    const gCloseP = this.pointerInRect({ x: cbx, y: cby, w: cbs, h: cbs });
+    this.garageCloseRect = { x: cbx - 12, y: cby - 12, w: cbs + 24, h: cbs + 24 };
+    const gCloseP = this.pointerInRect(this.garageCloseRect);
     r.roundRect(cbx, cby + (gCloseP ? 1 : 0), cbs, cbs, 12,
       gCloseP ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.12)', 'rgba(255,255,255,0.35)', 1.5);
     ctx.textAlign = 'center';
-    ctx.font = UI.font(phone ? 22 : 20, true, 'sans-serif');
+    ctx.font = UI.fontDialog(phone ? 22 : 20, true, 'sans-serif');
     ctx.fillStyle = '#F7EEDA';
     ctx.fillText('✕', cbx + cbs / 2, cby + cbs / 2 + 1 + (gCloseP ? 1 : 0));
 
     // 分区标题行：左侧“改装项”，右侧建材余量，避免余量数字孤零零漂浮
     const secY = py + headH + (phone ? 26 : 24);
     ctx.textAlign = 'left';
-    ctx.font = UI.font(phone ? 16 : 13, true);
+    ctx.font = UI.fontDialog(phone ? 16 : 13, true);
     ctx.fillStyle = '#5A4023';
     ctx.fillText('改装项', px + 26, secY);
     ctx.textAlign = 'right';
-    ctx.font = UI.font(phone ? 16 : 13, true);
+    ctx.font = UI.fontDialog(phone ? 16 : 13, true);
     ctx.fillStyle = '#7A5A32';
     ctx.fillText('🧱 建材 ' + (shelter.inventory.material || 0), px + pw - 26, secY);
 
@@ -88,7 +88,7 @@ module.exports = {
         'rgba(138,106,68,0.35)', 1, 12);
 
       ctx.textAlign = 'left';
-      ctx.font = UI.font(phone ? 18 : 16, true);
+      ctx.font = UI.fontDialog(phone ? 18 : 16, true);
       ctx.fillStyle = '#3A2A1C';
       ctx.fillText(def.icon + ' ' + def.name, px + 38, yy + (phone ? 28 : 22));
 
@@ -104,22 +104,22 @@ module.exports = {
         ctx.lineWidth = 1.2;
         ctx.stroke();
       }
-      ctx.fillStyle = '#5A4023';
-      UI.fit(ctx, upgradeEffectText(key, lv),
-        pw - (px + 40 + maxLv * dotGap + 12 - px) - (phone ? 160 : 130),
-        phone ? 13 : 12);
-      ctx.fillText(upgradeEffectText(key, lv), px + 40 + maxLv * dotGap + 12, yy + (phone ? 62 : 45));
 
-      // 升级按钮
-      const bw = phone ? 118 : 96, bh = phone ? 50 : 36;
+      // 升级按钮（先算出按钮位置，效果文案只占按钮左侧剩余宽度）
+      const bw = phone ? 128 : 124, bh = phone ? 58 : 44;
       const bx = px + pw - 22 - 16 - bw, by2 = yy + (rowH - (phone ? 14 : 10) - bh) / 2;
+      const effX = px + 40 + maxLv * dotGap + 12;
+      ctx.fillStyle = '#5A4023';
+      UI.fitDialog(ctx, upgradeEffectText(key, lv), bx - effX - 12, phone ? 13 : 12);
+      ctx.fillText(upgradeEffectText(key, lv), effX, yy + (phone ? 62 : 45));
+
       const upRect = { x: bx, y: by2, w: bw, h: bh };
       const upPressed = !maxed && this.pointerInRect(upRect);
       this.chip(bx, by2 + (upPressed ? 1 : 0), bw, bh, maxed ? 'rgba(150,150,150,0.18)'
         : (can ? (upPressed ? '#D9A82E' : '#E8B23C') : 'rgba(138,106,68,0.10)'),
         maxed ? 'rgba(120,110,100,0.4)' : (can ? '#8A6A44' : 'rgba(138,106,68,0.38)'), 1.2, 10);
       ctx.textAlign = 'center';
-      ctx.font = UI.font(phone ? 15 : 13, true);
+      ctx.font = UI.fontDialog(phone ? 15 : 13, true);
       ctx.fillStyle = maxed ? '#8A7050' : (can ? '#3A2A1C' : '#7A5A32');
       ctx.fillText(maxed ? '已满级' : '升级 ' + cost, bx + bw / 2, by2 + bh / 2 + (upPressed ? 1 : 0));
       ctx.textAlign = 'left';
@@ -129,14 +129,14 @@ module.exports = {
     }
 
     // 底部：按喇叭 / 关闭（留出独立的说明行，文字不再压到面板描边）
-    const fw = (pw - 64) / 2, fh = phone ? 64 : 50;
-    const fy = py + ph - fh - 34;
+    const fw = (pw - 64) / 2, fh = phone ? 64 : 56;
+    const fy = py + ph - fh - (phone ? 34 : 38);
     const hornRect = { x: px + 24, y: fy, w: fw, h: fh };
     const hornPressed = this.pointerInRect(hornRect);
     this.chip(hornRect.x, fy + (hornPressed ? 1 : 0), fw, fh,
       hornPressed ? '#DCC49A' : '#E6D3B0', '#8A6A44', 2, 14);
     ctx.textAlign = 'center';
-    ctx.font = UI.font(phone ? 18 : 16, true);
+    ctx.font = UI.fontDialog(phone ? 18 : 16, true);
     ctx.fillStyle = '#4A3620';
     ctx.fillText('🔔 按喇叭', px + 24 + fw / 2, fy + fh / 2 + 1 + (hornPressed ? 1 : 0));
     this.garageButtons.push({ id: '__horn', x: px + 24, y: fy, w: fw, h: fh });
@@ -150,9 +150,9 @@ module.exports = {
     ctx.fillText('关闭', gx + fw / 2, fy + fh / 2 + 1 + (closePressed ? 1 : 0));
     this.garageButtons.push({ id: '__close', x: gx, y: fy, w: fw, h: fh });
 
-    ctx.font = UI.font(phone ? 13 : 12);
+    ctx.font = UI.fontDialog(phone ? 13 : 12);
     ctx.fillStyle = '#6A5232';
-    ctx.fillText('改装效果与幸存者加成叠加 · 升级立刻生效', px + pw / 2, py + ph - (phone ? 16 : 14));
+    ctx.fillText('改装效果与幸存者加成叠加 · 升级立刻生效', px + pw / 2, py + ph - (phone ? 16 : 16));
 
     ctx.restore();
   },

@@ -47,10 +47,20 @@ class WorldRender {
     const rampPick = (arr, v) => arr[Math.max(0, Math.min(47, Math.round(v * 47)))];
 
     // ============ 海洋底层（整屏先铺满海水，岛外的部分就是蓝色大海） ============
-    const sea = ctx.createLinearGradient(0, 0, 0, H);
-    sea.addColorStop(0, '#63BCE6');
-    sea.addColorStop(0.42, '#2F8CC8');
-    sea.addColorStop(1, '#1A5F9C');
+    // 屏幕空间渐变缓存：海面与沙地基底只跟画布尺寸有关，不随镜头移动，
+    // 每帧重复创建渐变对象纯属浪费，按宽高缓存后视觉完全一致
+    if (!this._screenGrad || this._screenGrad.W !== W || this._screenGrad.H !== H) {
+      const gSea = ctx.createLinearGradient(0, 0, 0, H);
+      gSea.addColorStop(0, '#63BCE6');
+      gSea.addColorStop(0.42, '#2F8CC8');
+      gSea.addColorStop(1, '#1A5F9C');
+      const gBase = ctx.createLinearGradient(0, 0, 0, H);
+      gBase.addColorStop(0, '#F2D5AC');
+      gBase.addColorStop(0.45, '#E8C496');
+      gBase.addColorStop(1, '#D9AE7E');
+      this._screenGrad = { W: W, H: H, sea: gSea, base: gBase };
+    }
+    const sea = this._screenGrad.sea;
     ctx.fillStyle = sea;
     ctx.fillRect(0, 0, W, H);
 
@@ -68,17 +78,6 @@ class WorldRender {
       ctx.fillRect(0, 0, W, H);
     }
 
-    // 海面上的白云：岛外的海面才有，岛内会被地面盖住（陆地上只留云影，避免像雾）
-    {
-      const cl = this.cloudSprite(renderer, false);
-      const cd = this.cloudSprite(renderer, true);
-      if (cl && cd) {
-        const startLum = Math.max(0, 1 - (renderer.nightK || 0) * 1.45);
-        const windNow = renderer.wind == null ? 0.2 : renderer.wind;
-        this.drawClouds(ctx, W, H, t, windNow, startLum, 0.62, 0, cl, cd);
-      }
-    }
-
     // ============ 岛内地面：裁剪到地图方形内，沙地基底 / 沙丘 / 风纹 ============
     const c0 = renderer.worldToScreen(-halfW, -halfH, 0);
     const c1 = renderer.worldToScreen(halfW, -halfH, 0);
@@ -94,11 +93,7 @@ class WorldRender {
     ctx.clip();
 
     // ============ 连续沙地底层（整片铺满，彻底消除逐格拼接） ============
-    const base = ctx.createLinearGradient(0, 0, 0, H);
-    base.addColorStop(0, '#F2D5AC');
-    base.addColorStop(0.45, '#E8C496');
-    base.addColorStop(1, '#D9AE7E');
-    ctx.fillStyle = base;
+    ctx.fillStyle = this._screenGrad.base;
     ctx.fillRect(0, 0, W, H);
 
     // 大尺度沙丘明暗：世界锚点 + 柔和径向渐变，边界不可见
@@ -592,10 +587,30 @@ class WorldRender {
         (this.excavator.x + this.excavator.y) * 100 + this.excavator.z);
     }
     
-    // 丧尸
+    // 丧尸：按与玩家的距离分三档 LOD。
+    // 0 = 完整细节（血条/标签/红光），1 = 简化本体，2 = 极简轮廓。
+    // 手机端再限制“完整细节”的数量，巨量尸潮时把渲染开销压到最低。
+    const zEx = this.excavator;
+    const zCount = this.zombies.length;
+    let detailBudget = zCount > (this.mobile ? 32 : 72)
+      ? (this.mobile ? 14 : 40)
+      : (this.mobile ? 22 : 64);
+    // 手机端尸潮超过 90 只后，矢量模式下统一用极简轮廓（位图图集可用时仍走图集）
+    const simpleBody = this.mobile && zCount > 90;
     for (const z of this.zombies) {
       if (!inView(z.x, z.y, Math.round(viewPad * 0.55))) continue;
-      renderer.addToDrawList(() => z.render(renderer), 
+      z._simpleBody = simpleBody;
+      if (z.isBoss) {
+        z._lod = 0;
+      } else {
+        const dx = z.x - (zEx ? zEx.x : 0);
+        const dy = z.y - (zEx ? zEx.y : 0);
+        const d2 = dx * dx + dy * dy;
+        let lod = d2 > (this.mobile ? 576 : 1024) ? 2 : (d2 > (this.mobile ? 170 : 256) ? 1 : 0);
+        if (lod === 0 && detailBudget-- <= 0) lod = 1;
+        z._lod = lod;
+      }
+      renderer.addToDrawList(() => z.render(renderer),
         (z.x + z.y) * 100 + z.z);
     }
     

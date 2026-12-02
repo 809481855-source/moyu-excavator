@@ -2,6 +2,8 @@
 // 音频引擎共用：存储键 / 采样路径 / base64 解码 / 音量偏好 / 合成参数
 // ============================================================
 
+const { Platform } = require('../platform.js');
+
 const AUDIO_KEY = 'moyu_excavator_audio_v1';
 const VOLUME_KEY = 'moyu_excavator_sfx_volume_v1';
 const MUSIC_KEY = 'moyu_excavator_music_volume_v1';
@@ -60,42 +62,24 @@ function b64ToArrayBuffer(src) {
 
 // ---------------- 音量偏好（0~1，默认 1） ----------------
 function readVol(key) {
-  try {
-    let s = null;
-    if (typeof tt !== 'undefined' && tt.getStorageSync) s = tt.getStorageSync(key);
-    if ((s === null || s === undefined || s === '') && typeof localStorage !== 'undefined') {
-      s = localStorage.getItem(key);
-    }
-    const v = parseFloat(s);
-    if (!isFinite(v)) return 1;
-    return Math.max(0, Math.min(1, v));
-  } catch (e) { return 1; }
+  const s = Platform.store.get(key);
+  const v = parseFloat(s);
+  if (!isFinite(v)) return 1;
+  return Math.max(0, Math.min(1, v));
 }
 
 function writeVol(key, v) {
-  try {
-    const s = String(Math.max(0, Math.min(1, v)));
-    if (typeof tt !== 'undefined' && tt.setStorageSync) tt.setStorageSync(key, s);
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, s);
-  } catch (e) { /* 存储不可用时静默失败 */ }
+  Platform.store.set(key, String(Math.max(0, Math.min(1, v))));
 }
 
 // ---------------- 静音偏好（Storage / localStorage） ----------------
 function readMuted() {
-  try {
-    let s = null;
-    if (typeof tt !== 'undefined' && tt.getStorageSync) s = tt.getStorageSync(AUDIO_KEY);
-    if (!s && typeof localStorage !== 'undefined') s = localStorage.getItem(AUDIO_KEY);
-    return s === '1' || s === 1 || s === true;
-  } catch (e) { return false; }
+  const s = Platform.store.get(AUDIO_KEY);
+  return s === '1' || s === 1 || s === true;
 }
 
 function writeMuted(muted) {
-  try {
-    const v = muted ? '1' : '0';
-    if (typeof tt !== 'undefined' && tt.setStorageSync) tt.setStorageSync(AUDIO_KEY, v);
-    if (typeof localStorage !== 'undefined') localStorage.setItem(AUDIO_KEY, v);
-  } catch (e) { /* 存储不可用时静默失败 */ }
+  Platform.store.set(AUDIO_KEY, muted ? '1' : '0');
 }
 
 // ---------------- 创建音频上下文 ----------------

@@ -7,7 +7,7 @@ class Raider extends Zombie {
   constructor(x, y) {
     super(x, y, CONFIG.ZOMBIE_TYPE.NORMAL);
     this.isRaider = true;
-    this.hp = this.maxHp = 90;
+    this.hp = this.maxHp = 150;
     this.speed = 1.75;
     this.damage = 14;
     this.size = 1.02;
@@ -153,9 +153,8 @@ class Raider extends Zombie {
 
     ctx.restore();
 
-    if (this.hp < this.maxHp) {
-      r.healthBar(this.x, this.y, 1.2 * this.size, this.hp, this.maxHp, 26 * this.size);
-    }
+    // 掠夺者同样常显血条
+    r.healthBar(this.x, this.y, 1.2 * this.size, this.hp, this.maxHp, 26 * this.size);
     this.renderTag(r);
   }
 }
