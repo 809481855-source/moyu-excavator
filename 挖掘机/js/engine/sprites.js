@@ -154,7 +154,8 @@ class SpriteLibrary {
       }
 
       this.clips[key] = clip;
-      if (def.eager) this._startLoad(clip);
+      // 矢量绘制模式下不请求任何图集资源，避免发布包缺少 assets/sprites 时产生 404
+      if (def.eager && !this.disabled) this._startLoad(clip);
     }
   }
 
